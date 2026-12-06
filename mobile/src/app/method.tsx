@@ -9,6 +9,8 @@ import {
   SectionHeading,
   TraitPill,
 } from '../components/Shared';
+import { ROOT_HELDOUT_RULE_EVALUATION } from '../core/morphology';
+import { formatArabicNumber } from '../core/arabicLab';
 import { colors } from '../theme';
 
 const REVIEW_ITEMS = [
@@ -110,6 +112,18 @@ export default function MethodScreen() {
       </View>
 
       <Card>
+        <SectionHeading eyebrow="صرف عربي · بيانات وقواعد محدودة" title="توسعة موثّقة، لا ادعاء بمحلّل شامل" trailing={<Badge tone="green">CC BY 4.0</Badge>} />
+        <Text style={styles.reviewDetail}>أُضيف فهرس ar-conjugation: ٤٨٢ نموذجاً معجمياً من ٣٨٧ جذراً، و١٧٬٣٤٦ مدخلاً سطحياً بعد استبعاد ١٣ نموذجاً تجريدياً. ويعرض التطبيق ١٨ قالباً ثلاثيّاً حتمياً من جدول أوزان «متن بناء الأفعال». الفهرس استرجاع مباشر؛ القواعد مطابقة قالبية؛ ومصنف HDC تجربة ثالثة منفصلة.</Text>
+        <View style={styles.morphologyMetrics}>
+          <MetricCard label="الجذور المحجوبة" value={formatArabicNumber(ROOT_HELDOUT_RULE_EVALUATION.testRootCount)} note={`من ${formatArabicNumber(ROOT_HELDOUT_RULE_EVALUATION.trainRootCount + ROOT_HELDOUT_RULE_EVALUATION.testRootCount)} جذراً صحيحاً ثلاثياً`} accent={colors.gold} />
+          <MetricCard label="قاعدة · الماضي" value={`${formatArabicNumber(ROOT_HELDOUT_RULE_EVALUATION.past.patternAndRootCandidateCorrect)}/${formatArabicNumber(ROOT_HELDOUT_RULE_EVALUATION.past.forms)}`} note="تضمين الجذر والوزن الصحيحين ضمن المرشحات" accent={colors.teal} />
+          <MetricCard label="قاعدة · المضارع" value={`${formatArabicNumber(ROOT_HELDOUT_RULE_EVALUATION.imperfect.patternAndRootCandidateCorrect)}/${formatArabicNumber(ROOT_HELDOUT_RULE_EVALUATION.imperfect.forms)}`} note="تضمين الجذر والوزن الصحيحين ضمن المرشحات" accent={colors.violet} />
+        </View>
+        <Text style={styles.reviewDetail}>اختبار الجذر المحجوب ثابت ببذرة موثقة: ١٢ جذراً للاختبار و٥٠ في الشطر المقابل من مجموعة المرجع؛ هذا الشطر ليس تدريباً للقواعد الثابتة. تُستخدم سجلات ar-conjugation للكلمات والوسوم الذهبية فقط، ولا يستدعي تقييم القاعدة فهرسها أو يستخدمه بديلاً. الأرقام استدعاء مجموعة المرشحات، لا ترتيباً Top‑1، على ١٢ كلمة ماضٍ و١٢ مضارع فقط؛ أربع حالات من كل زمن امتنعت فيها القواعد. النطاق: فعل ثلاثي صحيح، مفرد غائب، ماضٍ أو مضارع. لا تغطي القواعد هنا المعتلّ أو المهموز أو المضعّف أو الرباعي أو اللواصق.</Text>
+        <Text style={styles.dataAttribution}>النسبة: Wael Tellat (2026), ar-conjugation، CC BY 4.0، اعتماداً على Antoine El-Dahdah، معجم تصريف الأفعال العربية، ط ٦ (٢٠٠٧). القوالب: OpenArabee contributors، reference/abwab.bina-35.json، CC BY 4.0؛ من «متن بناء الأفعال»، ص ٥٥٧–٥٦٨ في إعادة طبع ١٩٤٩، مع تسجيل عدم اليقين في نسبة المتن. التوثيق والبذور والتغييرات في docs/MORPHOLOGY_DATA_AR.md.</Text>
+      </Card>
+
+      <Card>
         <SectionHeading eyebrow="فصل المعرفة عن التوقع" title="مراجعة الركائز الأربع" />
         <View style={styles.reviewList}>
           {REVIEW_ITEMS.map((item, index) => (
@@ -192,7 +206,7 @@ export default function MethodScreen() {
       <View style={styles.nextStepCard}>
         <Text style={styles.nextStepKicker}>النطاق الحالي</Text>
         <Text style={styles.nextStepTitle}>مولّد تركيبي أولي، لا نموذج لغوي عام.</Text>
-        <Text style={styles.nextStepText}>يضم التطبيق مصنف HDC للصرف ومولّداً رمزياً يبني تراكيب من فرضيات حروف موثقة ومدخلة يدوياً. لا يحتوي على corpus تراثي جاهز، ولا يستخرج المعاني تلقائياً من الكتب، ولا يثبت صحة الفرضيات أو تفوقاً معمارياً.</Text>
+        <Text style={styles.nextStepText}>يضم التطبيق مصنف HDC للصرف، وفهرس أفعال مرخّصاً وقوالب اشتقاق محدودة، ومولّداً رمزياً يبني تراكيب من فرضيات حروف موثقة ومدخلة يدوياً. لا يوجد corpus جاهز لمعاني الحروف التراثية، ولا يستخرج التطبيق تلك المعاني تلقائياً من الكتب، ولا تثبت الأدوات صحة الفرضيات أو تفوقاً معمارياً.</Text>
       </View>
     </AppShell>
   );
@@ -243,6 +257,8 @@ const styles = StyleSheet.create({
   roadmapBody: { color: colors.muted, fontSize: 10, lineHeight: 17, textAlign: 'right', writingDirection: 'rtl' },
   outputPill: { backgroundColor: colors.tealSoft, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 5, marginTop: 2 },
   outputText: { color: colors.teal, fontSize: 9, fontWeight: '800' },
+  morphologyMetrics: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 },
+  dataAttribution: { color: colors.teal, fontSize: 8, lineHeight: 15, textAlign: 'right', writingDirection: 'rtl' },
   metricsGrid: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 },
   metricsNote: { color: colors.muted, fontSize: 10, lineHeight: 17, textAlign: 'right', writingDirection: 'rtl', paddingHorizontal: 2 },
   nextStepCard: { backgroundColor: colors.violetSoft, borderRadius: 21, borderWidth: 1, borderColor: '#DAD7E9', padding: 17, gap: 6 },

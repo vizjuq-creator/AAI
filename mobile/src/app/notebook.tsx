@@ -22,6 +22,7 @@ import {
   SectionHeading,
   SmallAction,
 } from '../components/Shared';
+import { GenerationEvidenceTrace } from '../components/GenerationEvidenceTrace';
 import {
   type ComparisonExperiment,
   type HeritageSource,
@@ -194,6 +195,9 @@ function HypothesisCard({
 }
 
 function GenerationCard({ item, onDelete }: { item: SavedHeritageGeneration; onDelete: () => void }) {
+  const [showTrace, setShowTrace] = useState(false);
+  const usedHypothesisCount = new Set(item.candidates.flatMap((candidate) => candidate.components.flatMap((component) => component.hypothesisIds))).size;
+
   return (
     <Card style={styles.recordCard}>
       <View style={styles.recordHeader}>
@@ -215,6 +219,31 @@ function GenerationCard({ item, onDelete }: { item: SavedHeritageGeneration; onD
         </View>
       ))}
       <Text style={styles.detailText}>حُفظت {formatArabicNumber(item.hypothesisSnapshot.length)} فرضيات مستخدمة ونسخة من المصدر لأجل التتبّع.</Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: showTrace }}
+        onPress={() => setShowTrace((value) => !value)}
+        style={styles.savedEvidenceToggle}
+      >
+        <Text style={styles.savedEvidenceToggleText}>
+          {showTrace ? 'إخفاء سجل الإسهام' : `افتح سجل الإسهام · ${formatArabicNumber(usedHypothesisCount)} فرضية`}
+        </Text>
+      </Pressable>
+      {showTrace ? (
+        <View style={styles.savedEvidenceBlock}>
+          <Text style={styles.pairMeta}>يربط كل موتيف بفرضيات الباحث التي أدخلته؛ الاقتباس محفوظ أعلاه، لكن فحص الدفتر لا يحكم على صحة هذا الربط.</Text>
+          {item.candidates.map((candidate, index) => (
+            <View key={`${index}-${candidate.text}-trace`} style={styles.savedEvidenceCandidate}>
+              <Text style={styles.savedEvidenceHeading}>مسار المرشح {formatArabicNumber(index + 1)}</Text>
+              <GenerationEvidenceTrace
+                components={candidate.components}
+                hypotheses={item.hypothesisSnapshot ?? []}
+                positionLabel={(position) => POSITION_LABELS[position]}
+              />
+            </View>
+          ))}
+        </View>
+      ) : null}
       <View style={styles.recordActions}><SmallAction label="حذف سجل التوليد" onPress={onDelete} /></View>
     </Card>
   );
@@ -376,7 +405,7 @@ export default function NotebookScreen() {
         : activeTab === 'experiments' ? experiments.length
           : heritageGenerations.length;
   const exportPayload = useMemo(() => JSON.stringify({
-    schema: 'miyaar-research-notebook/v3',
+    schema: 'miyaar-research-notebook/v4',
     exportedAt: new Date().toISOString(),
     sources,
     experiments,
@@ -872,6 +901,11 @@ const styles = StyleSheet.create({
   motifsBox: { backgroundColor: colors.mintSoft, borderRadius: 12, padding: 10, gap: 4 },
   generatedRow: { backgroundColor: '#F7F8F3', borderRadius: 11, padding: 10, gap: 4 },
   generatedScore: { color: colors.violet, fontSize: 8, fontWeight: '700', textAlign: 'right' },
+  savedEvidenceToggle: { alignSelf: 'flex-start', borderRadius: 10, backgroundColor: colors.violetSoft, paddingHorizontal: 11, paddingVertical: 8 },
+  savedEvidenceToggleText: { color: colors.violet, fontSize: 9, fontWeight: '800', textAlign: 'right' },
+  savedEvidenceBlock: { borderRadius: 13, backgroundColor: '#F7F8FB', padding: 10, gap: 9 },
+  savedEvidenceCandidate: { gap: 6 },
+  savedEvidenceHeading: { color: colors.ink, fontSize: 9, fontWeight: '900', textAlign: 'right' },
   detailLabel: { color: colors.muted, fontSize: 9, fontWeight: '800', textAlign: 'right' },
   detailText: { color: colors.ink, fontSize: 10, lineHeight: 17, textAlign: 'right', writingDirection: 'rtl' },
   hypothesisBox: { backgroundColor: colors.mintSoft, borderRadius: 12, padding: 10, gap: 4 },

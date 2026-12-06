@@ -19,10 +19,27 @@ import {
   TraitPill,
 } from '../components/Shared';
 import { useLab } from '../context/LabContext';
-import { FEATURE_LABELS, formatArabicNumber } from '../core/arabicLab';
+import { FEATURE_LABELS, formatArabicNumber, type WordAnalysis } from '../core/arabicLab';
 import { colors, radii } from '../theme';
 
 const QUICK_EXAMPLES = ['كَتَبَ', 'كِتَاب', 'مَكْتَبَة', 'مَكْتُوب'];
+
+function evidenceLabel(evidence: WordAnalysis['lexiconEvidence']): string {
+  switch (evidence) {
+    case 'dataset-marked': return 'مطابقة مشكولة في البيانات المرخّصة';
+    case 'dataset-unvocalized': return 'مطابقة رسم غير مشكول في البيانات';
+    case 'dataset-bare-fallback': return 'تطابق بعد تجاهل التشكيل';
+    case 'editorial-marked-example': return 'مثال تحريري مشكول';
+    case 'editorial-bare-example': return 'مثال تحريري غير مشكول';
+    default: return 'لا مدخل معجمياً مطابقاً';
+  }
+}
+
+function evidenceTone(evidence: WordAnalysis['lexiconEvidence']): 'green' | 'gold' | 'neutral' {
+  if (evidence.startsWith('dataset-')) return 'green';
+  if (evidence.startsWith('editorial-')) return 'gold';
+  return 'neutral';
+}
 
 export default function AnalyzeScreen() {
   const { text, setText, analysis, runAnalysis } = useLab();
@@ -41,7 +58,7 @@ export default function AnalyzeScreen() {
         <Eyebrow light>من الحرف إلى الفرضية</Eyebrow>
         <Text style={styles.heroTitle}>اختبر العربية،{ '\n' }ولا تفترض النتيجة.</Text>
         <Text style={styles.heroCopy}>
-          افحص السمات الصوتية، وجرّب تفكيك الجذر والوزن، ثم قارن تمثيلات ثنائية قابلة لإعادة الإنتاج.
+          قارن بين مطابقة فهرس صرفي مرخّص، وقواعد وزن حتمية محدودة، ثم افحص تمثيلاً ثنائياً تجريبياً منفصلاً.
         </Text>
         <View style={styles.heroFacts}>
           <View style={styles.heroFact}>
@@ -99,7 +116,7 @@ export default function AnalyzeScreen() {
           ))}
         </View>
         <PrimaryButton label="حلّل النص محلياً" onPress={runAnalysis} disabled={!text.trim()} />
-        <Text style={styles.microcopy}>المحرك الحالي يستخدم جدول سمات وقائمة أمثلة صغيرة؛ ليس محلّلاً صرفياً شاملاً.</Text>
+        <Text style={styles.microcopy}>المعالجة محلية: فهرس أفعال موسّع، وقواعد قالبية ذات حدود معلنة؛ لا يوجد محلّل صرف عربي شامل.</Text>
       </Card>
 
       <View style={styles.resultHeader}>
@@ -126,7 +143,7 @@ export default function AnalyzeScreen() {
       </Card>
 
       <Card>
-        <SectionHeading eyebrow="قائمة مصغّرة · ليست حكماً لغوياً" title="مرشّحات الجذر والوزن" />
+        <SectionHeading eyebrow="استرجاع معجمي ≠ قاعدة حتمية" title="مرشّحات الجذر والوزن" trailing={<Badge tone="dark">١٨ قالباً</Badge>} />
         <View style={styles.wordList}>
           {analysis.words.length === 0 ? (
             <Text style={styles.noteText}>أدخل نصاً عربياً ثم شغّل التحليل.</Text>
@@ -137,31 +154,62 @@ export default function AnalyzeScreen() {
                 <Text style={styles.wordNormalized}>الموحّد: {word.normalized}</Text>
               </View>
               <View style={styles.wordDetails}>
-                {word.candidates.length > 0 ? word.candidates.map((candidate, candidateIndex) => (
-                  <View key={`${candidate.patternCode}-${candidateIndex}`} style={styles.candidateLine}>
-                    <View style={styles.candidateChip}>
-                      <Text style={styles.candidateLabel}>الجذر</Text>
-                      <ArabicText style={styles.candidateValue}>{candidate.root}</ArabicText>
-                    </View>
-                    <View style={styles.candidateChip}>
-                      <Text style={styles.candidateLabel}>الوزن</Text>
-                      <ArabicText style={styles.candidateValue}>{candidate.pattern}</ArabicText>
-                    </View>
+                <View style={styles.methodGroup}>
+                  <View style={styles.methodHeading}>
+                    <Text style={styles.methodLabel}>١ · الفهرس الصرفي</Text>
+                    <Badge tone={evidenceTone(word.lexiconEvidence)}>{evidenceLabel(word.lexiconEvidence)}</Badge>
                   </View>
-                )) : (
-                  <Text style={styles.unmatchedText}>لا توجد قاعدة في العيّنة المضمّنة.</Text>
-                )}
+                  {word.lexiconCandidates.length > 0 ? word.lexiconCandidates.map((candidate, candidateIndex) => (
+                    <View key={`lexicon-${candidate.patternCode}-${candidateIndex}`} style={styles.candidateRecord}>
+                      <View style={styles.candidateLine}>
+                        <View style={styles.candidateChip}>
+                          <Text style={styles.candidateLabel}>الجذر</Text>
+                          <ArabicText style={styles.candidateValue}>{candidate.root}</ArabicText>
+                        </View>
+                        <View style={styles.candidateChip}>
+                          <Text style={styles.candidateLabel}>الوزن/الفئة</Text>
+                          <ArabicText style={styles.candidateValue}>{candidate.pattern}</ArabicText>
+                        </View>
+                      </View>
+                      <Text style={styles.candidateMeta}>{candidate.label}</Text>
+                      <Text style={styles.candidateSource}>{candidate.source}</Text>
+                    </View>
+                  )) : <Text style={styles.unmatchedText}>لا توجد مطابقة في قاعدة البيانات أو أمثلة هذا التطبيق.</Text>}
+                  {word.lexiconTotalCandidates > word.lexiconCandidates.length ? (
+                    <Text style={styles.candidateMeta}>عُرضت {formatArabicNumber(word.lexiconCandidates.length)} من {formatArabicNumber(word.lexiconTotalCandidates)} مرشحاً.</Text>
+                  ) : null}
+                </View>
+
+                <View style={styles.methodGroup}>
+                  <View style={styles.methodHeading}>
+                    <Text style={styles.methodLabel}>٢ · تحليل بقواعد الوزن</Text>
+                    <Badge tone={word.ruleCandidates.length ? 'green' : 'neutral'}>OpenArabee · bina-01–18</Badge>
+                  </View>
+                  {word.ruleCandidates.length > 0 ? word.ruleCandidates.map((candidate, candidateIndex) => (
+                    <View key={`rule-${candidate.patternCode}-${candidate.tense}-${candidateIndex}`} style={styles.candidateRecord}>
+                      <View style={styles.candidateLine}>
+                        <View style={styles.candidateChip}>
+                          <Text style={styles.candidateLabel}>الجذر المرشح</Text>
+                          <ArabicText style={styles.candidateValue}>{candidate.root}</ArabicText>
+                        </View>
+                        <View style={styles.candidateChip}>
+                          <Text style={styles.candidateLabel}>القالب</Text>
+                          <ArabicText style={styles.candidateValue}>{candidate.pattern}</ArabicText>
+                        </View>
+                      </View>
+                      <Text style={styles.candidateMeta}>{candidate.label} · {candidate.evidence[0]}</Text>
+                      <Text style={styles.candidateSource}>{candidate.source}</Text>
+                    </View>
+                  )) : <Text style={styles.unmatchedText}>لا يطابق هذا الرسم قالباً مدعوماً في النطاق الحالي؛ امتناع القاعدة ليس حكماً على الكلمة.</Text>}
+                </View>
               </View>
-              <View style={styles.wordEvidence}>
-                <Badge tone={word.evidence === 'marked-example' ? 'green' : word.evidence === 'bare-example' ? 'gold' : 'neutral'}>
-                  {word.evidence === 'marked-example' ? 'مثال مشكول' : word.evidence === 'bare-example' ? 'مطابقة غير مشكولة' : 'غير محسوم'}
-                </Badge>
-                {word.candidates.length > 1 ? <Text style={styles.ambiguityNote}>الرسم غير المشكول يحتمل أكثر من تحليل</Text> : null}
-              </View>
+              {(word.lexiconCandidates.length > 1 || word.ruleCandidates.length > 1) ? (
+                <Text style={styles.ambiguityNote}>هذه قوائم مرشّحات مستقلة؛ تعددها لا يحسم التحليل الصحيح.</Text>
+              ) : null}
             </View>
           ))}
         </View>
-        <Text style={styles.noteText}>لا توجد هنا قواعد اشتقاق عامة أو بيانات تدريب؛ المرشّحات أعلاه معجم أمثلة تحريرياً محدود.</Text>
+        <Text style={styles.noteText}>الفهرس يضم ٤٨٢ نموذجاً معجمياً و١٧٬٣٤٦ مدخلاً سطحياً (١٥٬٨٠١ رسماً فريداً) من ar-conjugation (CC BY 4.0). القواعد الحتمية تستخرج القوالب الثلاثية لـ١٨ وزناً موثقاً في bina؛ لا تعالج هنا الجذور المعتلة أو المهموزة أو المضعّفة، ولا الرباعي أو اللواصق. نواتج HDC منفصلة في تبويب التدريب.</Text>
       </Card>
 
       <Card>
@@ -249,11 +297,17 @@ const styles = StyleSheet.create({
   wordMain: { flexDirection: 'row-reverse', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 },
   wordRaw: { color: colors.ink, fontSize: 18, fontWeight: '800' },
   wordNormalized: { color: colors.muted, fontSize: 10, textAlign: 'right' },
-  wordDetails: { gap: 6 },
+  wordDetails: { gap: 10 },
+  methodGroup: { gap: 7, borderTopWidth: 1, borderColor: '#EDF0EA', paddingTop: 8 },
+  methodHeading: { flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 7 },
+  methodLabel: { color: colors.ink, fontSize: 10, fontWeight: '900', textAlign: 'right' },
+  candidateRecord: { gap: 4, paddingVertical: 3 },
   candidateLine: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 7 },
   candidateChip: { flexDirection: 'row-reverse', alignItems: 'center', gap: 7, borderRadius: 11, backgroundColor: colors.surfaceSoft, paddingVertical: 6, paddingHorizontal: 9 },
   candidateLabel: { color: colors.muted, fontSize: 9 },
   candidateValue: { color: colors.forest, fontSize: 14, fontWeight: '800' },
+  candidateMeta: { color: colors.muted, fontSize: 9, lineHeight: 14, textAlign: 'right', writingDirection: 'rtl' },
+  candidateSource: { color: colors.teal, fontSize: 8, lineHeight: 13, textAlign: 'right', writingDirection: 'rtl' },
   wordEvidence: { flexDirection: 'row-reverse', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   ambiguityNote: { color: colors.gold, fontSize: 10, textAlign: 'right' },
   unmatchedText: { color: colors.muted, fontSize: 11, textAlign: 'right' },

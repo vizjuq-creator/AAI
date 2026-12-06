@@ -2,10 +2,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type {
   GeneratedMeaningCandidate,
+  HeritageHypothesisSnapshot,
   LetterMeaningHypothesis,
   LetterMeaningScope,
 } from '../core/heritageGenerator';
 import type { RelationalEvidenceKind, RelationalEvidenceStatus } from '../core/relationalEvidence';
+import { canonicalRootKey } from '../core/morphology';
 
 export type SourceCategory = 'phonetics' | 'letter-semantics' | 'morphology' | 'other';
 export type TrainingSplit = 'train' | 'test';
@@ -50,6 +52,8 @@ export type MorphologyTrainingExample = {
   split: TrainingSplit;
   heritageSourceId?: string;
   heritageSourceLabel?: string;
+  datasetId?: string;
+  datasetLabel?: string;
   createdAt: string;
 };
 
@@ -88,7 +92,7 @@ export type SavedHeritageGeneration = {
   input: string;
   letters: string[];
   modelSignature: string;
-  hypothesisSnapshot: Array<Pick<LetterMeaningHypothesis, 'id' | 'letter' | 'position' | 'researcherInterpretation' | 'semanticMotifs'>>;
+  hypothesisSnapshot: HeritageHypothesisSnapshot[];
   candidates: GeneratedMeaningCandidate[];
   createdAt: string;
 };
@@ -120,7 +124,8 @@ type NotebookContextValue = StoredNotebook & {
   deleteSource: (id: string) => void;
   deleteExperiment: (id: string) => void;
   deleteTrainingExample: (id: string) => void;
-  updateTrainingExampleSplit: (id: string, split: TrainingSplit) => void;
+  updateTrainingRootSplit: (root: string, split: TrainingSplit) => void;
+  setTrainingExampleSplits: (assignments: Array<{ id: string; split: TrainingSplit }>) => void;
   addLetterHypothesis: (hypothesis: NewLetterHypothesis) => void;
   deleteLetterHypothesis: (id: string) => void;
   setLetterHypothesisModelReady: (id: string, modelReady: boolean) => void;
@@ -224,10 +229,23 @@ export function ResearchNotebookProvider({ children }: { children: React.ReactNo
   const addTrainingExamples = useCallback((examples: NewTrainingExample[]) => {
     if (examples.length === 0) return;
     const createdAt = new Date().toISOString();
-    setTrainingExamples((current) => [
-      ...examples.map((example) => ({ ...example, id: createId(), createdAt })),
-      ...current,
-    ]);
+    setTrainingExamples((current) => {
+      const existingSplitByRoot = new Map<string, TrainingSplit>();
+      for (const example of current) {
+        const root = canonicalRootKey(example.root);
+        if (root && !existingSplitByRoot.has(root)) existingSplitByRoot.set(root, example.split);
+      }
+      const incomingSplitByRoot = new Map<string, TrainingSplit>();
+      const additions = examples.map((example) => {
+        const root = canonicalRootKey(example.root);
+        const split = root
+          ? existingSplitByRoot.get(root) ?? incomingSplitByRoot.get(root) ?? example.split
+          : example.split;
+        if (root && !incomingSplitByRoot.has(root)) incomingSplitByRoot.set(root, split);
+        return { ...example, split, id: createId(), createdAt };
+      });
+      return [...additions, ...current];
+    });
     setModelTrainedAt(null);
   }, []);
 
@@ -260,8 +278,21 @@ export function ResearchNotebookProvider({ children }: { children: React.ReactNo
     setModelTrainedAt(null);
   }, []);
 
-  const updateTrainingExampleSplit = useCallback((id: string, split: TrainingSplit) => {
-    setTrainingExamples((current) => current.map((example) => example.id === id ? { ...example, split } : example));
+  const updateTrainingRootSplit = useCallback((root: string, split: TrainingSplit) => {
+    const rootKey = canonicalRootKey(root);
+    if (!rootKey) return;
+    setTrainingExamples((current) => current.map((example) => canonicalRootKey(example.root) === rootKey
+      ? { ...example, split }
+      : example));
+    setModelTrainedAt(null);
+  }, []);
+
+  const setTrainingExampleSplits = useCallback((assignments: Array<{ id: string; split: TrainingSplit }>) => {
+    const splitById = new Map(assignments.map(({ id, split }) => [id, split]));
+    setTrainingExamples((current) => current.map((example) => {
+      const split = splitById.get(example.id);
+      return split ? { ...example, split } : example;
+    }));
     setModelTrainedAt(null);
   }, []);
 
@@ -309,7 +340,8 @@ export function ResearchNotebookProvider({ children }: { children: React.ReactNo
       deleteSource,
       deleteExperiment,
       deleteTrainingExample,
-      updateTrainingExampleSplit,
+      updateTrainingRootSplit,
+      setTrainingExampleSplits,
       addLetterHypothesis,
       deleteLetterHypothesis,
       setLetterHypothesisModelReady,
@@ -337,7 +369,8 @@ export function ResearchNotebookProvider({ children }: { children: React.ReactNo
       deleteSource,
       deleteExperiment,
       deleteTrainingExample,
-      updateTrainingExampleSplit,
+      updateTrainingRootSplit,
+      setTrainingExampleSplits,
       addLetterHypothesis,
       deleteLetterHypothesis,
       setLetterHypothesisModelReady,

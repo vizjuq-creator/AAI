@@ -16,6 +16,12 @@ export type LetterMeaningHypothesis = {
   createdAt: string;
 };
 
+/** Full researcher-authored input snapshot retained with a saved generation for later auditing. */
+export type HeritageHypothesisSnapshot = Pick<
+  LetterMeaningHypothesis,
+  'id' | 'sourceId' | 'letter' | 'scope' | 'position' | 'researcherInterpretation' | 'semanticMotifs' | 'modelReady' | 'createdAt'
+>;
+
 export type HeritageMotifOption = {
   motif: string;
   support: number;
@@ -56,10 +62,33 @@ export type GeneratedMeaningCandidate = {
   components: GeneratedMeaningComponent[];
 };
 
+export type HeritageCoverageStatus = 'exact' | 'general-fallback' | 'missing';
+
+/** One row per occurrence in the entered sequence, including repeated letters. */
+export type HeritagePositionCoverage = {
+  position: number;
+  letter: string;
+  requestedPosition: LetterPosition;
+  resolvedPosition: LetterPosition | null;
+  status: HeritageCoverageStatus;
+  motifCount: number;
+  motifAssignmentCount: number;
+  hypothesisCount: number;
+};
+
+export type HeritageCoverageReport = {
+  positions: HeritagePositionCoverage[];
+  exactCount: number;
+  fallbackCount: number;
+  missingCount: number;
+  coveredCount: number;
+};
+
 export type HeritageGenerationResult = {
   input: string;
   letters: string[];
   missing: Array<{ letter: string; position: LetterPosition }>;
+  coverage: HeritageCoverageReport;
   candidates: GeneratedMeaningCandidate[];
 };
 
@@ -197,6 +226,100 @@ function requestedPosition(index: number, length: number, scope: LetterMeaningSc
   return 'medial';
 }
 
+type ResolvedAvailablePosition = {
+  position: number;
+  letter: string;
+  requestedPosition: LetterPosition;
+  resolvedPosition: LetterPosition;
+  status: 'exact' | 'general-fallback';
+  options: HeritageMotifOption[];
+};
+
+type ResolvedMissingPosition = {
+  position: number;
+  letter: string;
+  requestedPosition: LetterPosition;
+  resolvedPosition: null;
+  status: 'missing';
+  options: [];
+};
+
+type ResolvedInputPosition = ResolvedAvailablePosition | ResolvedMissingPosition;
+
+function resolveInputPositions(model: HeritageMeaningModel, letters: string[]): ResolvedInputPosition[] {
+  const available = new Map(model.byLetter.map((entry) => [
+    entry.letter,
+    new Map(entry.positions.map((position) => [position.position, position.options])),
+  ]));
+
+  return letters.map((letter, index) => {
+    const byPosition = available.get(letter);
+    const requested = requestedPosition(index, letters.length, model.scope);
+    const exactOptions = byPosition?.get(requested);
+    if (exactOptions?.length) {
+      return {
+        position: index + 1,
+        letter,
+        requestedPosition: requested,
+        resolvedPosition: requested,
+        status: 'exact',
+        options: exactOptions,
+      };
+    }
+
+    const generalOptions = requested === 'any' ? undefined : byPosition?.get('any');
+    if (generalOptions?.length) {
+      return {
+        position: index + 1,
+        letter,
+        requestedPosition: requested,
+        resolvedPosition: 'any',
+        status: 'general-fallback',
+        options: generalOptions,
+      };
+    }
+
+    return {
+      position: index + 1,
+      letter,
+      requestedPosition: requested,
+      resolvedPosition: null,
+      status: 'missing',
+      options: [],
+    };
+  });
+}
+
+function summarizeCoverage(resolved: ResolvedInputPosition[]): HeritageCoverageReport {
+  const positions: HeritagePositionCoverage[] = resolved.map((entry) => ({
+    position: entry.position,
+    letter: entry.letter,
+    requestedPosition: entry.requestedPosition,
+    resolvedPosition: entry.resolvedPosition,
+    status: entry.status,
+    motifCount: entry.options.length,
+    motifAssignmentCount: entry.options.reduce((total, option) => total + option.support, 0),
+    hypothesisCount: new Set(entry.options.flatMap((option) => option.hypothesisIds)).size,
+  }));
+  const exactCount = positions.filter((entry) => entry.status === 'exact').length;
+  const fallbackCount = positions.filter((entry) => entry.status === 'general-fallback').length;
+  const missingCount = positions.filter((entry) => entry.status === 'missing').length;
+
+  return {
+    positions,
+    exactCount,
+    fallbackCount,
+    missingCount,
+    coveredCount: exactCount + fallbackCount,
+  };
+}
+
+/** Inspect every letter occurrence and explain whether it uses an exact, general, or missing rule. */
+export function inspectHeritageCoverage(model: HeritageMeaningModel, input: string): HeritageCoverageReport {
+  const letters = extractArabicLetterSequence(input);
+  return summarizeCoverage(resolveInputPositions(model, letters));
+}
+
 /** Generate source-conditioned, ordered motif compositions; uncovered letters are never guessed. */
 export function generateHeritageInterpretations(
   model: HeritageMeaningModel,
@@ -204,25 +327,14 @@ export function generateHeritageInterpretations(
   maxCandidates = 12,
 ): HeritageGenerationResult {
   const letters = extractArabicLetterSequence(input);
-  const available = new Map(model.byLetter.map((entry) => [
-    entry.letter,
-    new Map(entry.positions.map((position) => [position.position, position.options])),
-  ]));
-  const resolved = letters.map((letter, index) => {
-    const byPosition = available.get(letter);
-    const requested = requestedPosition(index, letters.length, model.scope);
-    const exactOptions = byPosition?.get(requested);
-    const generalOptions = requested === 'any' ? undefined : byPosition?.get('any');
-    const options = exactOptions?.length ? exactOptions : generalOptions;
-    if (!options?.length) return { available: false as const, letter, requested, positionType: null, options: [] as HeritageMotifOption[] };
-    return { available: true as const, letter, requested, positionType: exactOptions?.length ? requested : 'any', options };
-  });
+  const resolved = resolveInputPositions(model, letters);
+  const coverage = summarizeCoverage(resolved);
   const missing = Array.from(new Map(resolved
-    .filter((entry) => !entry.available)
-    .map((entry) => [`${entry.letter}:${entry.requested}`, { letter: entry.letter, position: entry.requested }])).values());
+    .filter((entry) => entry.status === 'missing')
+    .map((entry) => [`${entry.letter}:${entry.requestedPosition}`, { letter: entry.letter, position: entry.requestedPosition }])).values());
 
   if (letters.length === 0 || missing.length > 0) {
-    return { input, letters, missing, candidates: [] };
+    return { input, letters, missing, coverage, candidates: [] };
   }
 
   const limit = Number.isFinite(maxCandidates)
@@ -232,15 +344,15 @@ export function generateHeritageInterpretations(
     { components: [], modelScore: 1 },
   ];
 
-  for (const [index, entry] of resolved.entries()) {
-    if (!entry.available) continue;
+  for (const entry of resolved) {
+    if (entry.status === 'missing') continue;
     const expanded = partials.flatMap((partial) => entry.options.map((option) => ({
       modelScore: partial.modelScore * option.probability,
       components: [
         ...partial.components,
         {
-          position: index + 1,
-          positionType: entry.positionType,
+          position: entry.position,
+          positionType: entry.resolvedPosition,
           letter: entry.letter,
           motif: option.motif,
           support: option.support,
@@ -263,5 +375,5 @@ export function generateHeritageInterpretations(
     components,
   }));
 
-  return { input, letters, missing, candidates };
+  return { input, letters, missing, coverage, candidates };
 }
