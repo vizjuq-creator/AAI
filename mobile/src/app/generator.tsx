@@ -10,11 +10,15 @@ import {
   PrimaryButton,
   SectionHeading,
 } from '../components/Shared';
+import { GenerationEvidenceTrace } from '../components/GenerationEvidenceTrace';
 import {
   generateHeritageInterpretations,
   heritageModelSignature,
+  inspectHeritageCoverage,
   trainHeritageMeaningModel,
+  type HeritageCoverageReport,
   type HeritageGenerationResult,
+  type HeritageHypothesisSnapshot,
   type LetterMeaningScope,
   type LetterPosition,
 } from '../core/heritageGenerator';
@@ -32,12 +36,23 @@ function scopeLabel(scope: LetterMeaningScope) {
 }
 
 function positionLabel(position: LetterPosition) {
-  return position === 'initial' ? 'أول الجذر'
-    : position === 'medial' ? 'وسط الجذر'
-      : position === 'final' ? 'آخر الجذر' : 'أي موضع';
+  return position === 'initial' ? 'أول التسلسل'
+    : position === 'medial' ? 'وسط التسلسل'
+      : position === 'final' ? 'آخر التسلسل' : 'أي موضع';
 }
 
-function CandidateCard({ candidate, index }: { candidate: HeritageGenerationResult['candidates'][number]; index: number }) {
+function CandidateCard({
+  candidate,
+  index,
+  hypotheses,
+}: {
+  candidate: HeritageGenerationResult['candidates'][number];
+  index: number;
+  hypotheses: HeritageHypothesisSnapshot[];
+}) {
+  const [showTrace, setShowTrace] = useState(false);
+  const hypothesisCount = new Set(candidate.components.flatMap((component) => component.hypothesisIds)).size;
+
   return (
     <View style={styles.candidateCard}>
       <View style={styles.candidateHeader}>
@@ -51,10 +66,78 @@ function CandidateCard({ candidate, index }: { candidate: HeritageGenerationResu
             <Text style={styles.componentLetter}>{component.letter}</Text>
             <Text style={styles.componentPosition}>{positionLabel(component.positionType)}</Text>
             <Text style={styles.componentMotif}>{component.motif}</Text>
-            <Text style={styles.componentSupport}>{formatArabicNumber(component.support)} وسم</Text>
+            <Text style={styles.componentSupport}>{formatArabicNumber(component.support)} فرضية داعمة</Text>
           </View>
         ))}
       </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: showTrace }}
+        onPress={() => setShowTrace((value) => !value)}
+        style={styles.evidenceToggle}
+      >
+        <Text style={styles.evidenceToggleText}>
+          {showTrace ? 'إخفاء مسار الفرضيات' : `اعرض مسار الفرضيات · ${formatArabicNumber(hypothesisCount)} سجل`}
+        </Text>
+      </Pressable>
+      {showTrace ? (
+        <GenerationEvidenceTrace components={candidate.components} hypotheses={hypotheses} positionLabel={positionLabel} />
+      ) : null}
+    </View>
+  );
+}
+
+function CoveragePanel({ coverage }: { coverage: HeritageCoverageReport }) {
+  return (
+    <View style={styles.coveragePanel}>
+      <View style={styles.coverageHeader}>
+        <Text style={styles.coverageTitle}>فحص التغطية قبل التوليد</Text>
+        <Badge tone={coverage.missingCount > 0 ? 'coral' : 'green'}>
+          {formatArabicNumber(coverage.coveredCount)} / {formatArabicNumber(coverage.positions.length)} موضع مغطى
+        </Badge>
+      </View>
+      <View style={styles.coverageSummary}>
+        <Badge tone="green">مطابق للموضع: {formatArabicNumber(coverage.exactCount)}</Badge>
+        <Badge tone="violet">قاعدة عامة: {formatArabicNumber(coverage.fallbackCount)}</Badge>
+        <Badge tone={coverage.missingCount > 0 ? 'coral' : 'neutral'}>ناقص: {formatArabicNumber(coverage.missingCount)}</Badge>
+      </View>
+      {coverage.positions.length ? (
+        <View style={styles.coveragePositionList}>
+          {coverage.positions.map((entry) => (
+            <View
+              key={`${entry.position}-${entry.letter}-${entry.requestedPosition}`}
+              style={[
+                styles.coveragePosition,
+                entry.status === 'exact' ? styles.coverageExact
+                  : entry.status === 'general-fallback' ? styles.coverageFallback : styles.coverageMissing,
+              ]}
+            >
+              <Text style={styles.coveragePositionTitle}>
+                {entry.letter} · الموضع {formatArabicNumber(entry.position)}
+              </Text>
+              <Text style={styles.coveragePositionStatus}>
+                {entry.status === 'exact' ? `تغطية مطابقة: ${positionLabel(entry.requestedPosition)}`
+                  : entry.status === 'general-fallback'
+                    ? `تعميم: طُلب ${positionLabel(entry.requestedPosition)} واستُخدم ${positionLabel(entry.resolvedPosition ?? 'any')}`
+                    : `غير مغطى: ${positionLabel(entry.requestedPosition)}`}
+              </Text>
+              {entry.status !== 'missing' ? (
+                <Text style={styles.coveragePositionDetail}>
+                  {formatArabicNumber(entry.motifCount)} موتيف · {formatArabicNumber(entry.hypothesisCount)} فرضية · {formatArabicNumber(entry.motifAssignmentCount)} وسم موتيف
+                </Text>
+              ) : null}
+            </View>
+          ))}
+        </View>
+      ) : (
+        <Text style={styles.coverageNote}>أدخل حرفاً عربياً واحداً على الأقل لعرض التشخيص.</Text>
+      )}
+      {coverage.fallbackCount > 0 ? (
+        <Text style={styles.coverageNote}>«أي موضع» قاعدة عامة استُخدمت لغياب فرضية أدق؛ لا تُعامل كتغطية موضعية مباشرة.</Text>
+      ) : null}
+      {coverage.missingCount > 0 ? (
+        <Text style={styles.coverageMissingNote}>سيوقف أي موضع ناقص التوليد؛ لن يخمّن النموذج معنى الحرف.</Text>
+      ) : null}
     </View>
   );
 }
@@ -102,6 +185,10 @@ export default function GeneratorScreen() {
   const model = useMemo(
     () => isTrained && sourceId ? trainHeritageMeaningModel(letterHypotheses, sourceId, scope) : null,
     [isTrained, letterHypotheses, scope, sourceId],
+  );
+  const coverage = useMemo(
+    () => model ? inspectHeritageCoverage(model, input) : null,
+    [input, model],
   );
 
   useEffect(() => {
@@ -151,12 +238,16 @@ export default function GeneratorScreen() {
     const usedIds = new Set(result.candidates.flatMap((candidate) => candidate.components.flatMap((component) => component.hypothesisIds)));
     const hypothesisSnapshot = letterHypotheses
       .filter((hypothesis) => usedIds.has(hypothesis.id))
-      .map(({ id, letter, position, researcherInterpretation, semanticMotifs }) => ({
+      .map(({ id, sourceId: hypothesisSourceId, letter, scope: hypothesisScope, position, researcherInterpretation, semanticMotifs, modelReady, createdAt }) => ({
         id,
+        sourceId: hypothesisSourceId,
         letter,
+        scope: hypothesisScope,
         position,
         researcherInterpretation,
         semanticMotifs,
+        modelReady,
+        createdAt,
       }));
     addHeritageGeneration({
       source: {
@@ -260,7 +351,7 @@ export default function GeneratorScreen() {
 
       <Card>
         <SectionHeading eyebrow="٢ · توليد مرشحين" title="أدخل تسلسل الحروف" trailing={model ? <Badge tone="green">جاهز للتوليد</Badge> : <Badge tone="neutral">درّب أولاً</Badge>} />
-        <Text style={styles.bodyText}>يدعم النموذج الحرف منفرداً أو تسلسلاً قصيراً مثل الجذر؛ يعرض حتى ١٢ تركيباً مرتبة بحسب تكرار العناصر الدلالية في الفرضيات المختارة.</Text>
+        <Text style={styles.bodyText}>يدعم النموذج الحرف منفرداً أو تسلسلاً قصيراً مثل الجذر؛ يعرض حتى ١٢ تركيباً مرتبة بحسب تكرار العناصر الدلالية في الفرضيات المختارة. أثناء الكتابة يظهر تشخيص لكل موضع، ويفصل التغطية الدقيقة عن الرجوع إلى قاعدة عامة قبل التوليد.</Text>
         <TextInput
           accessibilityLabel="تسلسل الحروف العربية"
           value={input}
@@ -271,6 +362,7 @@ export default function GeneratorScreen() {
           textAlign="right"
           maxLength={40}
         />
+        {coverage ? <CoveragePanel coverage={coverage} /> : null}
         {error ? <Text style={styles.errorText}>{error}</Text> : null}
         <PrimaryButton label="ولّد تركيبات دلالية افتراضية" onPress={generate} disabled={!model} trailing="✦" />
         {result?.missing.length ? (
@@ -286,7 +378,9 @@ export default function GeneratorScreen() {
               <Text style={styles.resultWarningTitle}>ناتج النموذج فرضية تركيبية مولّدة، لا اقتباساً ولا معنى معجمياً.</Text>
               <Text style={styles.resultWarningText}>الدرجة حاصل ضرب تكرارات العناصر لكل حرف مع افتراض استقلال المواضع؛ ليست احتمال صحة المعنى. الحروف تجمع ترتيبياً بعلامة + من دون إضافة علاقة سببية غير موثقة.</Text>
             </View>
-            {result.candidates.map((candidate, index) => <CandidateCard key={`${index}-${candidate.text}`} candidate={candidate} index={index} />)}
+            {result.candidates.map((candidate, index) => (
+              <CandidateCard key={`${index}-${candidate.text}`} candidate={candidate} index={index} hypotheses={eligibleHypotheses} />
+            ))}
             <PrimaryButton label={saved ? 'حُفظ الناتج في الدفتر' : 'احفظ الناتج وسجلّ الفرضيات'} onPress={saveGeneration} disabled={saved} trailing={saved ? '✓' : '＋'} />
             {saved ? <Text style={styles.savedNote}>حُفظت النتيجة ولقطة من مصدرها وفرضياتها في تبويب «التوليدات».</Text> : null}
           </View>
@@ -333,6 +427,20 @@ const styles = StyleSheet.create({
   hypothesisInterpretation: { color: colors.ink, fontSize: 10, lineHeight: 16, textAlign: 'right', writingDirection: 'rtl' },
   hypothesisMotifs: { color: colors.teal, fontSize: 9, lineHeight: 14, textAlign: 'right', writingDirection: 'rtl' },
   input: { minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: colors.line, backgroundColor: '#FAFBF7', paddingHorizontal: 12, color: colors.ink, fontSize: 16, writingDirection: 'rtl' },
+  coveragePanel: { borderRadius: 13, borderWidth: 1, borderColor: colors.line, backgroundColor: '#FAFBF8', padding: 10, gap: 8 },
+  coverageHeader: { flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 7 },
+  coverageTitle: { color: colors.ink, fontSize: 10, fontWeight: '900', textAlign: 'right' },
+  coverageSummary: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 5 },
+  coveragePositionList: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6 },
+  coveragePosition: { flexGrow: 1, minWidth: 145, borderRadius: 10, borderWidth: 1, padding: 8, gap: 3 },
+  coverageExact: { backgroundColor: colors.mintSoft, borderColor: '#C9DFCF' },
+  coverageFallback: { backgroundColor: colors.violetSoft, borderColor: '#DDD4EC' },
+  coverageMissing: { backgroundColor: colors.coralSoft, borderColor: '#EED0C5' },
+  coveragePositionTitle: { color: colors.ink, fontSize: 10, fontWeight: '900', textAlign: 'right' },
+  coveragePositionStatus: { color: colors.muted, fontSize: 8, lineHeight: 13, textAlign: 'right', writingDirection: 'rtl' },
+  coveragePositionDetail: { color: colors.teal, fontSize: 8, lineHeight: 13, textAlign: 'right', writingDirection: 'rtl' },
+  coverageNote: { color: colors.muted, fontSize: 8, lineHeight: 13, textAlign: 'right', writingDirection: 'rtl' },
+  coverageMissingNote: { color: colors.coral, fontSize: 8, lineHeight: 13, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
   errorText: { color: colors.coral, fontSize: 10, fontWeight: '700', textAlign: 'right', writingDirection: 'rtl' },
   missingBox: { backgroundColor: colors.goldSoft, borderRadius: 13, borderWidth: 1, borderColor: '#E9D8B8', padding: 12, gap: 5 },
   missingTitle: { color: '#5F4827', fontSize: 10, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
@@ -350,7 +458,9 @@ const styles = StyleSheet.create({
   componentLetter: { color: colors.violet, fontSize: 15, fontWeight: '900' },
   componentPosition: { color: colors.muted, fontSize: 7 },
   componentMotif: { color: colors.ink, fontSize: 9, fontWeight: '700', textAlign: 'right' },
-  componentSupport: { color: colors.muted, fontSize: 7 },
+  componentSupport: { color: colors.muted, fontSize: 7, textAlign: 'right' },
+  evidenceToggle: { alignSelf: 'flex-end', borderRadius: 9, backgroundColor: colors.violetSoft, paddingHorizontal: 9, paddingVertical: 7 },
+  evidenceToggleText: { color: colors.violet, fontSize: 8, fontWeight: '800', textAlign: 'right' },
   savedNote: { color: colors.teal, fontSize: 9, textAlign: 'right' },
   limitCallout: { backgroundColor: colors.goldSoft, borderRadius: 17, borderWidth: 1, borderColor: '#E9D8B8', padding: 14, gap: 4 },
   limitTitle: { color: '#5F4827', fontSize: 11, fontWeight: '900', textAlign: 'right' },

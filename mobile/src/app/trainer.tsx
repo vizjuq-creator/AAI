@@ -29,6 +29,13 @@ import {
   type HdcClassifier,
 } from '../core/arabicLab';
 import { useResearchNotebook, type MorphologyTrainingExample, type TrainingSplit } from '../context/ResearchNotebookContext';
+import {
+  AR_CONJUGATION_DATASET_ID,
+  AR_CONJUGATION_DATASET_LABEL,
+  buildLicensedMorphologyTrainingSet,
+  canonicalRootKey,
+  splitExamplesByRoot,
+} from '../core/morphology';
 import { colors } from '../theme';
 
 type TrainedMorphologyModel = { root: HdcClassifier; pattern: HdcClassifier };
@@ -67,16 +74,16 @@ function TrainingExampleRow({
           <Badge tone={example.split === 'train' ? 'green' : 'gold'}>{example.split === 'train' ? 'تدريب' : 'اختبار'}</Badge>
         </View>
         <Text style={styles.exampleLabels}>الجذر: {example.root} · الوزن: {example.pattern}</Text>
-        {example.heritageSourceLabel ? <Text style={styles.exampleSource}>المرجع: {example.heritageSourceLabel}</Text> : null}
+        {example.datasetLabel || example.heritageSourceLabel ? <Text style={styles.exampleSource}>المصدر: {example.datasetLabel ?? example.heritageSourceLabel}</Text> : null}
       </View>
       <View style={styles.exampleActions}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={example.split === 'train' ? 'نقل المثال إلى الاختبار' : 'نقل المثال إلى التدريب'}
+          accessibilityLabel={example.split === 'train' ? `نقل كل أمثلة الجذر ${example.root} إلى الاختبار` : `نقل كل أمثلة الجذر ${example.root} إلى التدريب`}
           onPress={onToggleSplit}
           style={styles.toggleSplitAction}
         >
-          <Text style={styles.toggleSplitText}>{example.split === 'train' ? 'إلى الاختبار' : 'إلى التدريب'}</Text>
+          <Text style={styles.toggleSplitText}>{example.split === 'train' ? 'الجذر → اختبار' : 'الجذر → تدريب'}</Text>
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="حذف المثال" onPress={onDelete} style={styles.deleteExample}>
           <Text style={styles.deleteExampleText}>×</Text>
@@ -105,7 +112,8 @@ export default function TrainerScreen() {
     modelTrainedAt,
     addTrainingExamples,
     deleteTrainingExample,
-    updateTrainingExampleSplit,
+    updateTrainingRootSplit,
+    setTrainingExampleSplits,
     markModelTrained,
   } = useResearchNotebook();
 
@@ -117,6 +125,8 @@ export default function TrainerScreen() {
   const [inferenceInput, setInferenceInput] = useState('مَكْتَبَة');
   const [error, setError] = useState('');
   const [training, setTraining] = useState(false);
+  const licensedTrainingSet = useMemo(() => buildLicensedMorphologyTrainingSet(), []);
+  const importedLicensedCount = trainingExamples.filter((example) => example.datasetId === AR_CONJUGATION_DATASET_ID).length;
 
   const trainExamples = useMemo(() => trainingExamples.filter((example) => example.split === 'train'), [trainingExamples]);
   const testExamples = useMemo(() => trainingExamples.filter((example) => example.split === 'test'), [trainingExamples]);
@@ -138,12 +148,43 @@ export default function TrainerScreen() {
     model.pattern,
     testExamples.map((example) => ({ text: example.form, label: example.pattern })),
   ) : null;
-  const rootClassCount = new Set(trainExamples.map((example) => example.root.trim()).filter(Boolean)).size;
+  const rootClassCount = new Set(trainExamples.map((example) => canonicalRootKey(example.root)).filter(Boolean)).size;
+  const testRootCount = new Set(testExamples.map((example) => canonicalRootKey(example.root)).filter(Boolean)).size;
   const patternClassCount = new Set(trainExamples.map((example) => example.pattern.trim()).filter(Boolean)).size;
+  const rootOverlapCount = useMemo(() => {
+    const splitsByRoot = new Map<string, Set<TrainingSplit>>();
+    for (const example of trainingExamples) {
+      const rootKey = canonicalRootKey(example.root);
+      if (!rootKey) continue;
+      const splits = splitsByRoot.get(rootKey) ?? new Set<TrainingSplit>();
+      splits.add(example.split);
+      splitsByRoot.set(rootKey, splits);
+    }
+    return Array.from(splitsByRoot.values()).filter((splits) => splits.size > 1).length;
+  }, [trainingExamples]);
   const selectedSource = sources.find((source) => source.id === sourceId);
   const selectedSourceLabel = selectedSource
     ? [selectedSource.book, selectedSource.author, selectedSource.location].filter(Boolean).join(' · ')
     : undefined;
+
+  const importLicensedDataset = () => {
+    if (!ready) return;
+    const existingKeys = new Set(trainingExamples
+      .filter((example) => example.datasetId === AR_CONJUGATION_DATASET_ID)
+      .map((example) => `${example.form}|${canonicalRootKey(example.root)}|${example.pattern}`));
+    const additions = licensedTrainingSet.filter((example) =>
+      !existingKeys.has(`${example.form}|${canonicalRootKey(example.root)}|${example.pattern}`),
+    );
+    if (additions.length > 0) addTrainingExamples(additions);
+  };
+
+  const reassignRootHoldoutSplit = () => {
+    const grouped = splitExamplesByRoot(trainingExamples);
+    setTrainingExampleSplits(grouped.map((example, index) => ({
+      id: trainingExamples[index]?.id ?? '',
+      split: example.split,
+    })).filter((assignment) => assignment.id));
+  };
 
   const addExample = () => {
     if (!ready) return;
@@ -210,7 +251,7 @@ export default function TrainerScreen() {
   };
 
   const toggleExampleSplit = (example: MorphologyTrainingExample) => {
-    updateTrainingExampleSplit(example.id, example.split === 'train' ? 'test' : 'train');
+    updateTrainingRootSplit(example.root, example.split === 'train' ? 'test' : 'train');
   };
 
   return (
@@ -233,8 +274,24 @@ export default function TrainerScreen() {
 
       <View style={styles.metricsRow}>
         <MetricCard label="أمثلة تدريب" value={formatArabicNumber(trainExamples.length)} note={`${formatArabicNumber(rootClassCount)} جذور · ${formatArabicNumber(patternClassCount)} أوزان`} accent={colors.teal} />
-        <MetricCard label="أمثلة اختبار" value={formatArabicNumber(testExamples.length)} note="محجوزة خارج التدريب" accent={colors.gold} />
+        <MetricCard label="أمثلة اختبار" value={formatArabicNumber(testExamples.length)} note={`${formatArabicNumber(testRootCount)} جذور محجوبة`} accent={colors.gold} />
       </View>
+      {rootOverlapCount > 0 ? <Text style={styles.overlapWarning}>تنبيه: {formatArabicNumber(rootOverlapCount)} جذراً تظهر في التدريب والاختبار. أعد التقسيم بالجذر قبل اعتماد النتيجة.</Text> : null}
+
+      <Card>
+        <SectionHeading eyebrow="مجموعة خارجية مرخّصة" title="استورد بيانات تصريف الأفعال" trailing={<Badge tone="green">CC BY 4.0</Badge>} />
+        <Text style={styles.bodyNote}>ar-conjugation: ٤٩٥ نموذجاً (٤٨٢ نموذجاً معجمياً و١٣ قالباً مجرداً مستبعداً من المطابقة والتدريب)، و٣٨٧ جذراً معجمياً. بعد هذا الاستبعاد يضم الفهرس ١٧٬٣٤٦ مدخلاً سطحياً تشمل التصريفات والأسماء المشتقة؛ ويستورد الزر أدناه مثالاً واحداً لكل نموذج مع الجذر والوزن، ولا يدرّب HDC تلقائياً.</Text>
+        <Text style={styles.bodyNote}>يُحجز ٢٠٪ من الجذور ببذرة ثابتة؛ كل صيغ الجذر الواحد تبقى في القسم نفسه. إذا وجدت أمثلة سابقة للجذر، يحترم الاستيراد تقسيم الجذر الموجود ويمكنك إعادة التقسيم أدناه.</Text>
+        <PrimaryButton
+          label={importedLicensedCount >= licensedTrainingSet.length
+            ? `المجموعة محمّلة · ${formatArabicNumber(importedLicensedCount)} مثالاً`
+            : `استورد ${formatArabicNumber(licensedTrainingSet.length - importedLicensedCount)} مثالاً مرخّصاً`}
+          onPress={importLicensedDataset}
+          disabled={!ready || importedLicensedCount >= licensedTrainingSet.length}
+          trailing={importedLicensedCount >= licensedTrainingSet.length ? '✓' : '↓'}
+        />
+        <Text style={styles.datasetAttribution}>النسبة: {AR_CONJUGATION_DATASET_LABEL}؛ اعتماداً على معجم أنطوان الدحداح، الطبعة السادسة (٢٠٠٧). تفاصيل المصدر والتعديلات في docs/MORPHOLOGY_DATA_AR.md.</Text>
+      </Card>
 
       <Card>
         <SectionHeading eyebrow="بيانات موسومة" title="أضف مثالاً تدريبياً" trailing={<Badge tone={split === 'train' ? 'green' : 'gold'}>{split === 'train' ? 'تدريب' : 'اختبار'}</Badge>} />
@@ -309,7 +366,16 @@ export default function TrainerScreen() {
               <EvaluationCard title="دقة الجذر" total={rootEvaluation?.total ?? 0} accuracy={rootEvaluation?.accuracyPercent ?? null} />
               <EvaluationCard title="دقة الوزن" total={patternEvaluation?.total ?? 0} accuracy={patternEvaluation?.accuracyPercent ?? null} />
             </View>
-            {!testExamples.length ? <Text style={styles.evaluationHint}>عيّن بعض الأمثلة إلى «اختبار محجوز». هذا فصل على مستوى المثال فقط؛ لا يغني عن اختبار بالجذور المحجوبة.</Text> : null}
+            {!testExamples.length ? (
+              <Text style={styles.evaluationHint}>عيّن بعض الجذور إلى «اختبار محجوز». زر كل مثال ينقل الجذر كاملاً لتجنّب تسربه بين القسمين.</Text>
+            ) : rootOverlapCount > 0 ? (
+              <View style={styles.splitRepair}>
+                <Text style={styles.evaluationHint}>التقسيم الحالي يحتوي جذوراً مشتركة بين التدريب والاختبار.</Text>
+                <SmallAction label="أعد تقسيم المجموعة بحسب الجذر · ٨٠/٢٠" onPress={reassignRootHoldoutSplit} />
+              </View>
+            ) : (
+              <Text style={styles.evaluationHint}>لا يوجد تداخل جذري في المجموعة الحالية؛ دقة HDC على جذر غائب تظل دقة مصنف مغلق الفئات لا قدرة على ابتكار اسم الجذر.</Text>
+            )}
           </View>
         ) : null}
       </Card>
@@ -337,7 +403,7 @@ export default function TrainerScreen() {
             onToggleSplit={() => toggleExampleSplit(example)}
           />
         )) : (
-          <Text style={styles.bodyNote}>لا توجد أمثلة بعد. أضفها يدوياً من مصدر موثّق أو حمّل الأمثلة التعليمية المضمّنة.</Text>
+          <Text style={styles.bodyNote}>لا توجد أمثلة بعد. استورد المجموعة المرخّصة أعلاه، أو أضف أمثلة يدوياً من مصدر موثّق.</Text>
         )}
         {trainingExamples.length > 20 ? <Text style={styles.bodyNote}>تُعرض أول ٢٠ عينة. بقية البيانات محفوظة في الدفتر.</Text> : null}
         <Text style={styles.bodyNote}>تُحفظ البيانات وحالة التدريب محلياً، وتُعاد بنية النماذج الأولية من الأمثلة عند فتح المدرّب. صدّر مجموعة التدريب مع دفتر البحث من تبويب «الدفتر».</Text>
@@ -345,7 +411,7 @@ export default function TrainerScreen() {
 
       <View style={styles.limitCallout}>
         <Text style={styles.limitTitle}>نطاق النموذج الحالي</Text>
-        <Text style={styles.limitText}>هذا مصنّف فئات مغلقة يتعلّم نماذج أولية من الأمثلة المتاحة؛ لا يولّد نصاً، ولا يثبت أن HDC يتفوق على المحوّلات، ولا يتنبأ بجذر لم يظهر في بيانات التدريب. الخطوة البحثية التالية: بيانات أوسع، تقسيم حسب الجذر، ومقارنة عادلة بخط أساس حرفي.</Text>
+        <Text style={styles.limitText}>يمكن الآن استيراد ٤٨٢ نموذجاً معجمياً مرخّصاً وتقسيمه بحسب الجذر، إلى جانب فهرس صرفي وقواعد وزن حتمية منفصلة. هذا مصنّف HDC مغلق الفئات؛ لا يتنبأ باسم جذر غاب عن تدريبه، ولا يثبت التفوق على المحللات أو المحوّلات. لا تدمج نتيجته مع مطابقة الفهرس أو مرشّحات القواعد.</Text>
       </View>
     </AppShell>
   );
@@ -383,6 +449,8 @@ const styles = StyleSheet.create({
   formFootnote: { flexDirection: 'row-reverse', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
   footnoteText: { color: colors.muted, fontSize: 9, lineHeight: 15, flex: 1, textAlign: 'right', writingDirection: 'rtl' },
   bodyNote: { color: colors.muted, fontSize: 10, lineHeight: 17, textAlign: 'right', writingDirection: 'rtl' },
+  datasetAttribution: { color: colors.teal, fontSize: 8, lineHeight: 14, textAlign: 'right', writingDirection: 'rtl' },
+  overlapWarning: { color: colors.coral, fontSize: 10, lineHeight: 16, textAlign: 'right', writingDirection: 'rtl', fontWeight: '700' },
   trainedAt: { color: colors.teal, fontSize: 9, textAlign: 'right' },
   trainingProgress: { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 },
   evaluationPanel: { backgroundColor: '#F7F8F3', borderRadius: 15, borderWidth: 1, borderColor: colors.line, padding: 12, gap: 9 },
@@ -393,6 +461,7 @@ const styles = StyleSheet.create({
   evaluationValue: { color: colors.forest, fontSize: 18, fontWeight: '900', textAlign: 'right' },
   evaluationCaption: { color: colors.muted, fontSize: 8, textAlign: 'right' },
   evaluationHint: { color: colors.gold, fontSize: 9, lineHeight: 15, textAlign: 'right', writingDirection: 'rtl' },
+  splitRepair: { alignItems: 'flex-end', gap: 6 },
   predictions: { gap: 8 },
   predictionBox: { flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', gap: 10, borderRadius: 14, backgroundColor: colors.mintSoft, padding: 12 },
   predictionMain: { gap: 3, alignItems: 'flex-start' },

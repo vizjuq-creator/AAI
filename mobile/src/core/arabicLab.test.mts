@@ -17,8 +17,22 @@ import {
   trainHdcClassifier,
 } from './arabicLab.ts';
 import {
+  AR_CONJUGATION_DATASET_ID,
+  AR_CONJUGATION_PARADIGMS,
+  OPENARABEE_TRILITERAL_PATTERNS,
+  ROOT_HELDOUT_RULE_EVALUATION,
+  analyzeWithDerivationRules,
+  buildLicensedMorphologyTrainingSet,
+  canonicalRootKey,
+  deriveWithPattern,
+  evaluateRulesOnHeldOutRoots,
+  lookupLicensedMorphology,
+  splitExamplesByRoot,
+} from './morphology.ts';
+import {
   generateHeritageInterpretations,
   heritageModelSignature,
+  inspectHeritageCoverage,
   trainHeritageMeaningModel,
 } from './heritageGenerator.ts';
 import { resolveRelationalSpans } from './relationalEvidence.ts';
@@ -29,14 +43,97 @@ test('normalization removes tashkeel and folds selected alef variants', () => {
   assert.equal(normalizeArabic('هٰذَا'), 'هذا');
 });
 
-test('marked examples resolve, while bare كتب keeps its ambiguity', () => {
+test('pinned licensed morphology data retains provenance and a root-disjoint split', () => {
+  const lexicalParadigms = AR_CONJUGATION_PARADIGMS.filter((paradigm) => paradigm.recordType === 'lexical-paradigm');
+  assert.equal(AR_CONJUGATION_PARADIGMS.length, 495);
+  assert.equal(lookupLicensedMorphology('كَتَبَ').evidence, 'dataset-marked');
+  assert.equal(lexicalParadigms.length, 482);
+  assert.equal(new Set(lexicalParadigms.map((paradigm) => paradigm.root)).size, 387);
+  assert.equal(OPENARABEE_TRILITERAL_PATTERNS.length, 18);
+  assert.ok(OPENARABEE_TRILITERAL_PATTERNS.every((pattern) => pattern.status === 'source-verified'));
+
+  const training = buildLicensedMorphologyTrainingSet();
+  assert.equal(training.length, 482);
+  assert.ok(training.every((example) => example.datasetId === AR_CONJUGATION_DATASET_ID));
+  assert.ok(training.every((example) => example.datasetLabel.includes('CC BY 4.0')));
+  const trainRoots = new Set(training.filter((example) => example.split === 'train').map((example) => canonicalRootKey(example.root)));
+  const testRoots = new Set(training.filter((example) => example.split === 'test').map((example) => canonicalRootKey(example.root)));
+  assert.equal(trainRoots.size, 310);
+  assert.equal(testRoots.size, 77);
+  assert.equal([...trainRoots].filter((root) => testRoots.has(root)).length, 0);
+  assert.equal(training.filter((example) => example.split === 'train').length, 389);
+  assert.equal(training.filter((example) => example.split === 'test').length, 93);
+  assert.deepEqual(
+    training.map(({ form, root, pattern, split }) => ({ form, root, pattern, split })),
+    buildLicensedMorphologyTrainingSet().map(({ form, root, pattern, split }) => ({ form, root, pattern, split })),
+  );
+
+  const grouped = splitExamplesByRoot([
+    { id: 'one', root: 'كتب' },
+    { id: 'two', root: 'كتب' },
+    { id: 'three', root: 'علم' },
+  ]);
+  assert.equal(grouped[0]?.split, grouped[1]?.split);
+});
+
+test('verified templates generate forms and reverse-match only their stated scope', () => {
+  assert.equal(deriveWithPattern('كتب', 'bina-01', 'past'), 'كَتَبَ');
+  assert.equal(deriveWithPattern('كتب', 'bina-01', 'imperfect'), 'يَكْتُبُ');
+  assert.equal(deriveWithPattern('كتب', 'bina-15', 'past'), 'اِسْتَكْتَبَ');
+  assert.equal(deriveWithPattern('قول', 'bina-01', 'past'), null);
+  assert.equal(deriveWithPattern('كتب', 'bina-35', 'past'), null);
+
+  const past = analyzeWithDerivationRules('كَتَبَ');
+  assert.deepEqual(past.map((candidate) => candidate.ruleId), ['bina-01', 'bina-02', 'bina-03']);
+  assert.ok(past.every((candidate) => candidate.root === 'كتب' && candidate.tense === 'past'));
+  assert.ok(past.every((candidate) => candidate.source.includes('OpenArabee')));
+
+  const imperfect = analyzeWithDerivationRules('يَكْتُبُ');
+  assert.deepEqual(imperfect.map((candidate) => candidate.ruleId), ['bina-01', 'bina-05']);
+  assert.ok(imperfect.every((candidate) => candidate.tense === 'imperfect'));
+  assert.equal(analyzeWithDerivationRules('اِسْتَخْرَجَ').find((candidate) => candidate.ruleId === 'bina-15')?.root, 'خرج');
+  assert.equal(analyzeWithDerivationRules('مَكْتَبَة').length, 0);
+  assert.equal(analyzeWithDerivationRules('قَالَ').length, 0);
+  assert.equal(analyzeWithDerivationRules('كَتَبَ!').length, 0);
+});
+
+test('fixed rule evaluation checks root-held-out candidates without consulting the lexicon index', () => {
+  const evaluation = evaluateRulesOnHeldOutRoots();
+  assert.deepEqual(evaluation, ROOT_HELDOUT_RULE_EVALUATION);
+  assert.equal(evaluation.trainRootCount, 50);
+  assert.equal(evaluation.testRootCount, 12);
+  assert.equal(evaluation.testParadigmCount, 12);
+  assert.equal(evaluation.past.forms, 12);
+  assert.equal(evaluation.past.covered, 8);
+  assert.equal(evaluation.past.rootCandidateCorrect, 8);
+  assert.equal(evaluation.past.patternAndRootCandidateCorrect, 8);
+  assert.equal(evaluation.imperfect.forms, 12);
+  assert.equal(evaluation.imperfect.covered, 8);
+  assert.equal(evaluation.imperfect.rootCandidateCorrect, 8);
+  assert.equal(evaluation.imperfect.patternAndRootCandidateCorrect, 8);
+  assert.ok(evaluation.note.includes('without lexicon lookup'));
+});
+
+test('licensed lexical lookup and deterministic rules return separate, sourced candidates', () => {
   const marked = lookupMorphology('كَتَبَ');
-  assert.equal(marked.evidence, 'marked-example');
-  assert.equal(marked.candidates[0]?.pattern, 'فَعَلَ');
+  assert.equal(marked.lexiconEvidence, 'dataset-marked');
+  assert.equal(marked.lexiconCandidates[0]?.root, 'كتب');
+  assert.equal(marked.lexiconCandidates[0]?.origin, 'dataset');
+  assert.match(marked.lexiconCandidates[0]?.source ?? '', /ar-conjugation/);
+  assert.ok(marked.ruleCandidates.length > 0);
+  assert.ok(marked.ruleCandidates.every((candidate) => candidate.origin === 'deterministic-rule'));
+  assert.ok(marked.ruleCandidates.every((candidate) => candidate.root === 'كتب'));
 
   const bare = lookupMorphology('كتب');
-  assert.equal(bare.evidence, 'bare-example');
-  assert.ok(bare.candidates.length > 1);
+  assert.equal(bare.lexiconEvidence, 'dataset-unvocalized');
+  assert.ok(bare.lexiconTotalCandidates > 1);
+  assert.ok(bare.lexiconCandidates.every((candidate) => candidate.root === 'كتب'));
+  assert.ok(bare.ruleCandidates.some((candidate) => candidate.ruleId === 'bina-08'));
+
+  const editorialFallback = lookupMorphology('مَكْتَبَة');
+  assert.equal(editorialFallback.lexiconEvidence, 'editorial-marked-example');
+  assert.equal(editorialFallback.lexiconCandidates[0]?.origin, 'editorial-example');
+  assert.equal(editorialFallback.ruleCandidates.length, 0);
 });
 
 test('phonetic bit table has eight slots and captures clear broad classes', () => {
@@ -49,11 +146,12 @@ test('phonetic bit table has eight slots and captures clear broad classes', () =
   assert.equal(getFeatureBits('ط')[3], true); // emphatic
 });
 
-test('text analysis exposes normalized text, marks, letters, and demo candidates', () => {
+test('text analysis exposes normalized text, marks, letters, and separate morphology candidates', () => {
   const result = analyzeText('كَتَبَ، مَكْتَبَة');
   assert.equal(result.normalizedText, 'كتب، مكتبة');
   assert.equal(result.words.length, 2);
-  assert.equal(result.words[0]?.candidates[0]?.root, 'كتب');
+  assert.equal(result.words[0]?.lexiconCandidates[0]?.root, 'كتب');
+  assert.ok(result.words[0]?.ruleCandidates.length);
   assert.ok(result.diacriticCount > 0);
   assert.ok(result.letters.some((letter) => letter.char === 'ك'));
 });
@@ -154,6 +252,42 @@ test('heritage generator respects positional hypotheses and uses general rules o
   assert.equal(initial.candidates[0]?.components[0]?.positionType, 'initial');
   assert.equal(initial.candidates[0]?.components[1]?.motif, 'ba-general');
   assert.equal(initial.candidates[0]?.components[1]?.positionType, 'any');
+});
+
+test('heritage preflight reports exact, fallback, and missing coverage per letter occurrence', () => {
+  const model = trainHeritageMeaningModel([
+    { id: 'k-any', sourceId: 'book', letter: 'ك', scope: 'root-context', position: 'any', researcherInterpretation: 'fixture', semanticMotifs: ['general-k'], modelReady: true, createdAt: '' },
+    { id: 'k-initial', sourceId: 'book', letter: 'ك', scope: 'root-context', position: 'initial', researcherInterpretation: 'fixture', semanticMotifs: ['initial-k'], modelReady: true, createdAt: '' },
+    { id: 't-medial-1', sourceId: 'book', letter: 'ت', scope: 'root-context', position: 'medial', researcherInterpretation: 'fixture', semanticMotifs: ['medial-t'], modelReady: true, createdAt: '' },
+    { id: 't-medial-2', sourceId: 'book', letter: 'ت', scope: 'root-context', position: 'medial', researcherInterpretation: 'fixture', semanticMotifs: ['medial-t', 'alt-t'], modelReady: true, createdAt: '' },
+    { id: 'b-any', sourceId: 'book', letter: 'ب', scope: 'root-context', position: 'any', researcherInterpretation: 'fixture', semanticMotifs: ['general-b'], modelReady: true, createdAt: '' },
+  ], 'book', 'root-context');
+  assert.ok(model);
+
+  const coverage = inspectHeritageCoverage(model, 'كتب');
+  assert.deepEqual(coverage.positions.map(({ position, letter, requestedPosition, resolvedPosition, status }) => ({
+    position, letter, requestedPosition, resolvedPosition, status,
+  })), [
+    { position: 1, letter: 'ك', requestedPosition: 'initial', resolvedPosition: 'initial', status: 'exact' },
+    { position: 2, letter: 'ت', requestedPosition: 'medial', resolvedPosition: 'medial', status: 'exact' },
+    { position: 3, letter: 'ب', requestedPosition: 'final', resolvedPosition: 'any', status: 'general-fallback' },
+  ]);
+  assert.deepEqual([coverage.exactCount, coverage.fallbackCount, coverage.missingCount, coverage.coveredCount], [2, 1, 0, 3]);
+  assert.deepEqual(
+    [coverage.positions[1]?.motifCount, coverage.positions[1]?.motifAssignmentCount, coverage.positions[1]?.hypothesisCount],
+    [2, 3, 2],
+  );
+  assert.deepEqual(generateHeritageInterpretations(model, 'كتب').coverage, coverage);
+
+  const repeated = inspectHeritageCoverage(model, 'كك');
+  assert.equal(repeated.positions.length, 2);
+  assert.deepEqual(repeated.positions.map((entry) => entry.status), ['exact', 'general-fallback']);
+  assert.deepEqual(repeated.positions.map((entry) => entry.position), [1, 2]);
+
+  const incomplete = inspectHeritageCoverage(model, 'جك');
+  assert.equal(incomplete.positions[0]?.status, 'missing');
+  assert.equal(incomplete.positions[0]?.requestedPosition, 'initial');
+  assert.equal(incomplete.missingCount, 1);
 });
 
 test('relational annotations resolve exact source and participant spans without guessing repeated matches', () => {

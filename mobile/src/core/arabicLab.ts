@@ -1,3 +1,10 @@
+import {
+  analyzeWithDerivationRules,
+  lookupLicensedMorphology,
+  type LexiconEvidence,
+  type MorphologyCandidate,
+} from './morphology.ts';
+
 export const FEATURE_LABELS = [
   'حلقي',
   'لساني',
@@ -14,19 +21,14 @@ export const HDC_DIMENSION = 1024;
 export type FeatureBits = boolean[];
 export type PoincarePoint = { x: number; y: number };
 
-export type MorphCandidate = {
-  root: string;
-  pattern: string;
-  patternCode: string;
-  label: string;
-  source: string;
-};
-
+export type MorphCandidate = MorphologyCandidate;
 export type WordAnalysis = {
   raw: string;
   normalized: string;
-  candidates: MorphCandidate[];
-  evidence: 'marked-example' | 'bare-example' | 'unmatched';
+  lexiconCandidates: MorphCandidate[];
+  lexiconTotalCandidates: number;
+  lexiconEvidence: LexiconEvidence | 'editorial-marked-example' | 'editorial-bare-example';
+  ruleCandidates: MorphCandidate[];
 };
 
 export type TextAnalysis = {
@@ -171,27 +173,35 @@ for (const sample of MORPH_SAMPLES) {
 
 export function lookupMorphology(word: string): WordAnalysis {
   const normalized = normalizeArabic(word);
-  const markedKey = normalizeMarkedForm(word);
-  const markedMatches = SAMPLE_BY_MARKED.get(markedKey) ?? [];
+  const licensed = lookupLicensedMorphology(word);
+  const markedMatches = SAMPLE_BY_MARKED.get(normalizeMarkedForm(word)) ?? [];
   const bareMatches = SAMPLE_BY_BARE.get(normalized) ?? [];
-  const candidates = markedMatches.length > 0 ? markedMatches : bareMatches;
+  const sampleMatches = markedMatches.length > 0 ? markedMatches : bareMatches;
+  const sampleCandidates: MorphCandidate[] = sampleMatches.map((sample) => ({
+    root: sample.root,
+    pattern: sample.pattern,
+    patternCode: sample.patternCode,
+    label: sample.note,
+    source: 'مثال تحريري مضمّن في التطبيق، لا corpus خارجي',
+    origin: 'editorial-example',
+    evidence: [sample.id],
+  }));
+  const lexiconCandidates = licensed.candidates.length > 0 ? licensed.candidates : sampleCandidates;
+  const lexiconEvidence = licensed.candidates.length > 0
+    ? licensed.evidence
+    : sampleCandidates.length === 0
+      ? 'no-dataset-match'
+      : markedMatches.length > 0
+        ? 'editorial-marked-example'
+        : 'editorial-bare-example';
 
   return {
     raw: word,
     normalized,
-    candidates: candidates.map((sample) => ({
-      root: sample.root,
-      pattern: sample.pattern,
-      patternCode: sample.patternCode,
-      label: sample.note,
-      source: sample.form,
-    })),
-    evidence:
-      candidates.length === 0
-        ? 'unmatched'
-        : markedMatches.length > 0
-          ? 'marked-example'
-          : 'bare-example',
+    lexiconCandidates,
+    lexiconTotalCandidates: licensed.candidates.length > 0 ? licensed.totalCandidates : sampleCandidates.length,
+    lexiconEvidence,
+    ruleCandidates: analyzeWithDerivationRules(word),
   };
 }
 
