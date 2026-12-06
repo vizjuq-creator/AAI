@@ -21,10 +21,10 @@ const REVIEW_ITEMS = [
   },
   {
     index: '٢',
-    title: 'التراث العربي منطلقٌ نظري، لا زينةٌ تاريخية.',
-    detail: 'نبدأ باستقراء «العين» للخليل في المخارج والتنظيم الصوتي، و«الخصائص» لابن جني في مباحث الصلة بين اللفظ والمعنى. نوثّق نص كل دعوى وسياقها، ثم نحوّلها إلى سمات أو علاقات حاسوبية ونختبر أثرها دون اختزال أقوال العلماء أو خلط النقل بالتجربة.',
-    tone: 'green' as const,
-    label: 'مصدر تأسيسي',
+    title: 'النظرية التراثية فرضية موثقة، لا قانون شامل لكل مادة.',
+    detail: 'يشرح ابن جني الاشتقاق الأكبر بتقاليب المادة، لكنه يصرح في «الخصائص» ج ٢، ص ١٤٠: «لا ندعي أن هذا مستمر في جميع اللغة». لذا تُستخدم التقاليب لاستكشاف الشواهد، ولا تُدمج دلالاتها أو تُعمم بلا توثيق معجمي وتحكيم.',
+    tone: 'gold' as const,
+    label: 'مشروط بالشاهد',
   },
   {
     index: '٣',
@@ -49,6 +49,27 @@ const REVIEW_ITEMS = [
   },
 ];
 
+const METHODOLOGY_LESSONS = [
+  {
+    label: 'الجرجاني · النظم',
+    title: 'نمذج العلاقات قبل جمع دلالات الكلمات.',
+    body: 'يصف «دلائل الإعجاز» النظم بأنه تعليق الكلم بعضها ببعض. مسار البحث هو رسم موثق لعلاقات الجملة، مع بقاء الحذف والضمير والتقديم والبلاغة شروحاً تحتاج شاهداً ومراجعة؛ لا يدّعي المولّد الحرفي الحالي تنفيذ ذلك.',
+    tone: 'green' as const,
+  },
+  {
+    label: 'ابن جني · الاشتقاق الأكبر',
+    title: 'التقليب يولّد سؤالاً للمعجم، لا معنى جاهزاً.',
+    body: 'لا نوسم التقاليب الستة تلقائياً بمعنى واحد. نطلب شاهداً معجمياً واستعمالياً لكل علاقة، ونبقي المهمل أو غير الموثق بلا استنتاج، ونحجز عائلات الجذر كاملة عند الاختبار.',
+    tone: 'gold' as const,
+  },
+  {
+    label: 'arabiyya-mcp · طبقات الدليل',
+    title: 'افصل النقل عن القاعدة وعن الترجيح.',
+    body: 'MCP بروتوكول لربط العميل بأدوات، لا نموذج ضغط. يسجل المنهج نوع الناتج ومصدره وإصداره وحدوده؛ وتُعرض مخرجات التحليل الإحصائي كمرشحات، لا كنص تراثي أو حكم قطعي.',
+    tone: 'violet' as const,
+  },
+];
+
 const ROADMAP = [
   {
     number: '01',
@@ -59,8 +80,8 @@ const ROADMAP = [
   {
     number: '02',
     title: 'اختبر مكوّناً واحداً كل مرة',
-    body: 'قارن سمات الحروف وحدها، ثم الجذر والوزن، ثم HDC، ثم الهندسة الزائدية. افصل بين تحليل الصرف وتصنيف المعنى كي تعرف أي إضافة أفادت.',
-    output: 'خط أساس + دراسة إزالة مكوّنات',
+    body: 'قارن النص الحرفي، ثم الصرف، ثم رسم العلاقات، ثم سمات الصوت أو HDC كلّاً على حدة. في اختبار الجذر اذكر هل الفئات معروفة أم محجوبة؛ المصنف المغلق لا يتنبأ بجذر غائب عن التدريب.',
+    output: 'تقسيم واضح + دراسة إزالة مكوّنات',
   },
   {
     number: '03',
@@ -84,7 +105,7 @@ export default function MethodScreen() {
         <View style={styles.summaryCopy}>
           <Text style={styles.summaryEyebrow}>الخلاصة العلمية</Text>
           <Text style={styles.summaryTitle}>الأساس البنيوي واعد؛ التفوق والكلفة ما زالا سؤالين مفتوحين.</Text>
-          <Text style={styles.summaryBody}>نبدأ من كتب التراث ونمذِج صفات الصوت والجذر والوزن. نحفظ دعوى المعنى ولا نفرضها مسبقاً؛ نختبرها على البيانات ولا ندّعي استبدال UTF-8 أو المحوّلات أو العتاد.</Text>
+          <Text style={styles.summaryBody}>نفصل النقل والقاعدة والترجيح وتأويل الباحث. نمثل الجذر والوزن والسياق وعلاقات الجملة كقنوات قابلة للاختبار؛ لا نعامل الحروف كمعانٍ ثابتة، ولا ندّعي ضغطاً بلا قياس استعادة وأداء.</Text>
         </View>
       </View>
 
@@ -103,6 +124,23 @@ export default function MethodScreen() {
               </View>
             </View>
           ))}
+        </View>
+      </Card>
+
+      <Card>
+        <SectionHeading eyebrow="مراجعة المصادر التي أرسلتها" title="من الحرف إلى العلاقة، ومن الادعاء إلى الدليل" />
+        <View style={styles.methodologyLessons}>
+          {METHODOLOGY_LESSONS.map((item, index) => (
+            <View key={item.label} style={[styles.methodologyLesson, index > 0 && styles.reviewBorder]}>
+              <Badge tone={item.tone}>{item.label}</Badge>
+              <Text style={styles.reviewTitle}>{item.title}</Text>
+              <Text style={styles.reviewDetail}>{item.body}</Text>
+            </View>
+          ))}
+        </View>
+        <View style={styles.compressionNote}>
+          <Text style={styles.compressionNoteTitle}>الضغط الدلالي نتيجة تُقاس، لا خاصية يضمنها الرسم.</Text>
+          <Text style={styles.reviewDetail}>نقارن حجم التمثيل ومقدار استعادة العلاقات/المهمة بخط أساس حرفي أو صرفي، عند جودة متقاربة. إذا زادت الرموز أو ضاع معنى مهم، لا يكون هذا ضغطاً ناجحاً.</Text>
         </View>
       </Card>
 
@@ -180,6 +218,10 @@ const styles = StyleSheet.create({
   reviewTop: { flexDirection: 'row-reverse', justifyContent: 'flex-start' },
   reviewTitle: { color: colors.ink, fontSize: 13, lineHeight: 19, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
   reviewDetail: { color: colors.muted, fontSize: 10, lineHeight: 17, textAlign: 'right', writingDirection: 'rtl' },
+  methodologyLessons: { borderTopWidth: 1, borderColor: colors.line },
+  methodologyLesson: { paddingVertical: 12, gap: 5, alignItems: 'flex-start' },
+  compressionNote: { borderRadius: 13, backgroundColor: colors.violetSoft, padding: 12, gap: 5 },
+  compressionNoteTitle: { color: '#3D385E', fontSize: 10, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
   utfCard: { backgroundColor: '#F7F8F3' },
   utfTop: { flexDirection: 'row-reverse', alignItems: 'center', gap: 10 },
   utfIcon: { backgroundColor: colors.forest, borderRadius: 12, paddingHorizontal: 9, paddingVertical: 9 },

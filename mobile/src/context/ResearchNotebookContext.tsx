@@ -5,6 +5,7 @@ import type {
   LetterMeaningHypothesis,
   LetterMeaningScope,
 } from '../core/heritageGenerator';
+import type { RelationalEvidenceKind, RelationalEvidenceStatus } from '../core/relationalEvidence';
 
 export type SourceCategory = 'phonetics' | 'letter-semantics' | 'morphology' | 'other';
 export type TrainingSplit = 'train' | 'test';
@@ -60,6 +61,26 @@ export type HeritageModelTraining = {
   trainedAt: string;
 };
 
+/** Researcher-authored relation; offsets refer to the saved source excerpt in UTF-16 code units. */
+export type RelationalEvidence = {
+  id: string;
+  sourceId: string;
+  quotationSpan: string;
+  quotationStart: number;
+  quotationEnd: number;
+  subjectSpan: string;
+  subjectStart: number;
+  subjectEnd: number;
+  relationLabel: string;
+  relationKind: RelationalEvidenceKind;
+  evidenceStatus: RelationalEvidenceStatus;
+  objectSpan: string;
+  objectStart: number;
+  objectEnd: number;
+  researcherInterpretation: string;
+  createdAt: string;
+};
+
 export type SavedHeritageGeneration = {
   id: string;
   source: Pick<HeritageSource, 'id' | 'author' | 'book' | 'edition' | 'location' | 'excerpt'>;
@@ -78,6 +99,7 @@ type StoredNotebook = {
   trainingExamples: MorphologyTrainingExample[];
   modelTrainedAt: string | null;
   letterHypotheses: LetterMeaningHypothesis[];
+  relationalEvidence: RelationalEvidence[];
   heritageGenerations: SavedHeritageGeneration[];
   heritageModelTraining: HeritageModelTraining | null;
 };
@@ -86,6 +108,7 @@ type NewHeritageSource = Omit<HeritageSource, 'id' | 'createdAt'>;
 type NewComparisonExperiment = Omit<ComparisonExperiment, 'id' | 'createdAt'>;
 type NewTrainingExample = Omit<MorphologyTrainingExample, 'id' | 'createdAt'>;
 type NewLetterHypothesis = Omit<LetterMeaningHypothesis, 'id' | 'createdAt'>;
+type NewRelationalEvidence = Omit<RelationalEvidence, 'id' | 'createdAt'>;
 type NewHeritageGeneration = Omit<SavedHeritageGeneration, 'id' | 'createdAt'>;
 
 type NotebookContextValue = StoredNotebook & {
@@ -101,6 +124,8 @@ type NotebookContextValue = StoredNotebook & {
   addLetterHypothesis: (hypothesis: NewLetterHypothesis) => void;
   deleteLetterHypothesis: (id: string) => void;
   setLetterHypothesisModelReady: (id: string, modelReady: boolean) => void;
+  addRelationalEvidence: (evidence: NewRelationalEvidence) => void;
+  deleteRelationalEvidence: (id: string) => void;
   addHeritageGeneration: (generation: NewHeritageGeneration) => void;
   deleteHeritageGeneration: (id: string) => void;
   markModelTrained: (trainedAt: string) => void;
@@ -124,6 +149,7 @@ function normalizeStoredNotebook(value: unknown): StoredNotebook | null {
     trainingExamples: Array.isArray(candidate.trainingExamples) ? candidate.trainingExamples : [],
     modelTrainedAt: typeof candidate.modelTrainedAt === 'string' ? candidate.modelTrainedAt : null,
     letterHypotheses: Array.isArray(candidate.letterHypotheses) ? candidate.letterHypotheses : [],
+    relationalEvidence: Array.isArray(candidate.relationalEvidence) ? candidate.relationalEvidence : [],
     heritageGenerations: Array.isArray(candidate.heritageGenerations) ? candidate.heritageGenerations : [],
     heritageModelTraining: candidate.heritageModelTraining && typeof candidate.heritageModelTraining === 'object'
       ? candidate.heritageModelTraining
@@ -137,6 +163,7 @@ export function ResearchNotebookProvider({ children }: { children: React.ReactNo
   const [trainingExamples, setTrainingExamples] = useState<MorphologyTrainingExample[]>([]);
   const [modelTrainedAt, setModelTrainedAt] = useState<string | null>(null);
   const [letterHypotheses, setLetterHypotheses] = useState<LetterMeaningHypothesis[]>([]);
+  const [relationalEvidence, setRelationalEvidence] = useState<RelationalEvidence[]>([]);
   const [heritageGenerations, setHeritageGenerations] = useState<SavedHeritageGeneration[]>([]);
   const [heritageModelTraining, setHeritageModelTraining] = useState<HeritageModelTraining | null>(null);
   const [ready, setReady] = useState(false);
@@ -154,6 +181,7 @@ export function ResearchNotebookProvider({ children }: { children: React.ReactNo
           setTrainingExamples(stored.trainingExamples);
           setModelTrainedAt(stored.modelTrainedAt);
           setLetterHypotheses(stored.letterHypotheses);
+          setRelationalEvidence(stored.relationalEvidence);
           setHeritageGenerations(stored.heritageGenerations);
           setHeritageModelTraining(stored.heritageModelTraining);
         } else {
@@ -177,12 +205,13 @@ export function ResearchNotebookProvider({ children }: { children: React.ReactNo
       trainingExamples,
       modelTrainedAt,
       letterHypotheses,
+      relationalEvidence,
       heritageGenerations,
       heritageModelTraining,
     }))
       .then(() => setStorageError(false))
       .catch(() => setStorageError(true));
-  }, [experiments, heritageGenerations, heritageModelTraining, letterHypotheses, modelTrainedAt, ready, sources, trainingExamples]);
+  }, [experiments, heritageGenerations, heritageModelTraining, letterHypotheses, modelTrainedAt, ready, relationalEvidence, sources, trainingExamples]);
 
   const addSource = useCallback((source: NewHeritageSource) => {
     setSources((current) => [{ ...source, id: createId(), createdAt: new Date().toISOString() }, ...current]);
@@ -207,6 +236,10 @@ export function ResearchNotebookProvider({ children }: { children: React.ReactNo
     setHeritageModelTraining(null);
   }, []);
 
+  const addRelationalEvidence = useCallback((evidence: NewRelationalEvidence) => {
+    setRelationalEvidence((current) => [{ ...evidence, id: createId(), createdAt: new Date().toISOString() }, ...current]);
+  }, []);
+
   const addHeritageGeneration = useCallback((generation: NewHeritageGeneration) => {
     setHeritageGenerations((current) => [{ ...generation, id: createId(), createdAt: new Date().toISOString() }, ...current]);
   }, []);
@@ -214,6 +247,7 @@ export function ResearchNotebookProvider({ children }: { children: React.ReactNo
   const deleteSource = useCallback((id: string) => {
     setSources((current) => current.filter((source) => source.id !== id));
     setLetterHypotheses((current) => current.filter((hypothesis) => hypothesis.sourceId !== id));
+    setRelationalEvidence((current) => current.filter((evidence) => evidence.sourceId !== id));
     setHeritageModelTraining((current) => current?.sourceId === id ? null : current);
   }, []);
 
@@ -241,6 +275,10 @@ export function ResearchNotebookProvider({ children }: { children: React.ReactNo
     setHeritageModelTraining(null);
   }, []);
 
+  const deleteRelationalEvidence = useCallback((id: string) => {
+    setRelationalEvidence((current) => current.filter((evidence) => evidence.id !== id));
+  }, []);
+
   const deleteHeritageGeneration = useCallback((id: string) => {
     setHeritageGenerations((current) => current.filter((generation) => generation.id !== id));
   }, []);
@@ -262,6 +300,7 @@ export function ResearchNotebookProvider({ children }: { children: React.ReactNo
       trainingExamples,
       modelTrainedAt,
       letterHypotheses,
+      relationalEvidence,
       heritageGenerations,
       heritageModelTraining,
       addSource,
@@ -274,6 +313,8 @@ export function ResearchNotebookProvider({ children }: { children: React.ReactNo
       addLetterHypothesis,
       deleteLetterHypothesis,
       setLetterHypothesisModelReady,
+      addRelationalEvidence,
+      deleteRelationalEvidence,
       addHeritageGeneration,
       deleteHeritageGeneration,
       markModelTrained,
@@ -287,6 +328,7 @@ export function ResearchNotebookProvider({ children }: { children: React.ReactNo
       trainingExamples,
       modelTrainedAt,
       letterHypotheses,
+      relationalEvidence,
       heritageGenerations,
       heritageModelTraining,
       addSource,
@@ -299,6 +341,8 @@ export function ResearchNotebookProvider({ children }: { children: React.ReactNo
       addLetterHypothesis,
       deleteLetterHypothesis,
       setLetterHypothesisModelReady,
+      addRelationalEvidence,
+      deleteRelationalEvidence,
       addHeritageGeneration,
       deleteHeritageGeneration,
       markModelTrained,

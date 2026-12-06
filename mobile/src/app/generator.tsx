@@ -182,7 +182,7 @@ export default function GeneratorScreen() {
       <View style={styles.heading}>
         <Badge tone="violet">توليد تركيبي · مرتبط بالمصدر</Badge>
         <Text style={styles.title}>ولّد فرضيات من معاني الحروف.</Text>
-        <Text style={styles.intro}>هذا نموذج توليدي رمزي أولي: يتعلّم توزيعات عناصر دلالية أدخلها الباحث لكل حرف من مصدر واحد، ثم يركّبها بترتيب الحروف. لا يخلط المصادر ولا يحوّل الناتج إلى معنى معجمي مثبت.</Text>
+        <Text style={styles.intro}>هذا نموذج توليدي رمزي أولي على مستوى موتيفات الحروف: يتعلّم عناصر أدخلها الباحث من مصدر واحد ثم يركّبها بترتيب الحروف. هو خط أساس مستقل المواضع؛ لا يطبّق نظرية النظم، ولا يحلل علاقات الجملة أو يثبت معنى معجمياً.</Text>
       </View>
 
       <View style={styles.guardrail}>
@@ -203,7 +203,7 @@ export default function GeneratorScreen() {
           <SectionHeading eyebrow="الخطوة الأولى" title="أضف مصدراً تراثياً موثقاً" />
           <Text style={styles.bodyText}>لا يوجد في دفتر هذا الجهاز مصدر مصنّف «دلالة الحروف». لا أملأ النموذج بمعانٍ منسوبة بلا نص موثّق.</Text>
           <Link href="/notebook" asChild>
-            <Pressable style={styles.notebookLink}><Text style={styles.notebookLinkText}>افتح دفتر المصادر ←</Text></Pressable>
+            <Pressable style={StyleSheet.flatten(styles.notebookLink)}><Text style={StyleSheet.flatten(styles.notebookLinkText)}>افتح دفتر المصادر ←</Text></Pressable>
           </Link>
         </Card>
       ) : null}

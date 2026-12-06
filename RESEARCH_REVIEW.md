@@ -24,7 +24,9 @@ This is an engineering sanity check, not a full literature review. The original 
 
 ## A more testable research question
 
-> **Does adding explicit Arabic phonetic-feature and root-pattern representations improve root/pattern prediction or morphological-family retrieval on held-out roots, at a useful latency and memory budget on a phone?**
+> **Does adding explicit Arabic phonetic-feature and root-pattern representations improve a clearly specified task—closed-set prediction for known roots, pattern prediction on held-out roots, or open-vocabulary root recovery—at a useful latency and memory budget?**
+
+These are separate tasks: the prototype's nearest-prototype classifier is closed-set and cannot predict a root label absent from training. Unseen-root evaluation requires a sequence decoder or an explicitly open retrieval task, not merely moving examples to a held-out-root split.
 
 This question is narrower than “replace Transformers,” but it can produce a meaningful result whether the answer is yes or no.
 
@@ -32,7 +34,7 @@ This question is narrower than “replace Transformers,” but it can produce a 
 
 1. **Choose one task first.** For example: predict a word's root and pattern; segment clitics; or retrieve related forms. Do not mix morphological correctness with semantic similarity in one score.
 2. **Create or adopt an annotated dataset.** Record surface form, optional diacritics, root, pattern, clitics/affixes, lemma, variety/register, context, and annotator uncertainty. Use independent annotators and publish agreement and adjudication rules.
-3. **Prevent root leakage.** Use grouped train/dev/test partitions by root, with a separate unseen-root slice. Include diacritized and undiacritized forms, irregular/weak roots, quadriliterals, and out-of-lexicon forms.
+3. **Define the split for the task.** For closed-set classification, hold out duplicate forms/lemmas while keeping target classes in training and report it as seen-root performance. For generalization to unseen roots, evaluate pattern prediction separately or use an open-vocabulary root decoder/retriever; the current closed-set classifier cannot output a missing class. Also hold out source works/authors when testing transfer between historical sources. Include diacritized and undiacritized forms, irregular/weak roots, quadriliterals, and out-of-lexicon forms.
 4. **Compare matched baselines.** At minimum: a character/byte baseline, a conventional Arabic morphology tool or analyzer, a simple feature/linear baseline, and the proposed model. Record versions and licenses for external tools/data.
 5. **Run ablations.** Compare (A) character only, (B) root-pattern only, (C) plus phonetic bits, (D) plus HDC, and (E) plus hyperbolic geometry. Change one factor at a time.
 6. **Report task metrics.** Root exact match, pattern macro-F1, segmentation boundary F1 where applicable, unseen-root accuracy, calibration, and error slices by ambiguity/variety/diacritics.
@@ -51,7 +53,7 @@ Useful Arabic NLP baselines include openly documented analyzers/toolkits such as
 
 ## What this prototype implements
 
-The Android-first app in `mobile/` is deliberately a **research workbench prototype**, not an implementation of the full claimed paradigm:
+The browser-first Expo app in `mobile/` (also Android-compatible) is deliberately a **research workbench prototype**, not an implementation of the full claimed paradigm:
 
 - a hand-authored, broad eight-feature table for visible inspection and a tiny example lexicon that surfaces ambiguity;
 - deterministic 1,024-bit HDC vectors, plus a nearest-prototype classifier trained from user-labeled roots/patterns and written tashkeel features;
