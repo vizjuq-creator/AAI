@@ -21,6 +21,7 @@ import {
   heritageModelSignature,
   trainHeritageMeaningModel,
 } from './heritageGenerator.ts';
+import { resolveRelationalSpans } from './relationalEvidence.ts';
 
 test('normalization removes tashkeel and folds selected alef variants', () => {
   assert.equal(normalizeArabic('مَكْتَبَةٌ'), 'مكتبة');
@@ -153,6 +154,32 @@ test('heritage generator respects positional hypotheses and uses general rules o
   assert.equal(initial.candidates[0]?.components[0]?.positionType, 'initial');
   assert.equal(initial.candidates[0]?.components[1]?.motif, 'ba-general');
   assert.equal(initial.candidates[0]?.components[1]?.positionType, 'any');
+});
+
+test('relational annotations resolve exact source and participant spans without guessing repeated matches', () => {
+  const excerpt = 'في النص: الفعل يتعلق بالاسم في نظم المعنى، لا بمعزل عن السياق.';
+  const resolution = resolveRelationalSpans(excerpt, {
+    quotation: 'الفعل يتعلق بالاسم في نظم المعنى',
+    subject: 'الفعل',
+    object: 'الاسم',
+  });
+
+  assert.equal(resolution.valid, true);
+  if (resolution.valid) {
+    assert.equal(excerpt.slice(resolution.quotationStart, resolution.quotationEnd), 'الفعل يتعلق بالاسم في نظم المعنى');
+    assert.equal(excerpt.slice(resolution.subjectStart, resolution.subjectEnd), 'الفعل');
+    assert.equal(excerpt.slice(resolution.objectStart, resolution.objectEnd), 'الاسم');
+  }
+
+  assert.deepEqual(resolveRelationalSpans('قال زيد، ثم قال زيد.', {
+    quotation: 'قال زيد', subject: 'قال', object: 'زيد',
+  }), { valid: false, field: 'quotation', issue: 'ambiguous' });
+  assert.deepEqual(resolveRelationalSpans('ذكر الاسم مع الاسم.', {
+    quotation: 'ذكر الاسم مع الاسم', subject: 'الاسم', object: 'مع الاسم',
+  }), { valid: false, field: 'subject', issue: 'ambiguous' });
+  assert.deepEqual(resolveRelationalSpans('في المصدر نص موثق.', {
+    quotation: 'نص موثق', subject: 'غائب', object: 'موثق',
+  }), { valid: false, field: 'subject', issue: 'missing' });
 });
 
 test('Poincare distance is finite, symmetric, and zero for an identical point', () => {

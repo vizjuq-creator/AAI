@@ -25,6 +25,7 @@ import {
 import {
   type ComparisonExperiment,
   type HeritageSource,
+  type RelationalEvidence,
   type SavedHeritageGeneration,
   type SourceCategory,
   useResearchNotebook,
@@ -34,9 +35,14 @@ import {
   formatArabicNumber,
 } from '../core/arabicLab';
 import type { LetterMeaningHypothesis, LetterMeaningScope, LetterPosition } from '../core/heritageGenerator';
+import {
+  resolveRelationalSpans,
+  type RelationalEvidenceKind,
+  type RelationalEvidenceStatus,
+} from '../core/relationalEvidence';
 import { colors, radii } from '../theme';
 
-type NotebookTab = 'sources' | 'hypotheses' | 'experiments' | 'generations';
+type NotebookTab = 'sources' | 'hypotheses' | 'relations' | 'experiments' | 'generations';
 
 const CATEGORY_LABELS: Record<SourceCategory, string> = {
   phonetics: 'مخارج / صفات',
@@ -59,7 +65,22 @@ const POSITION_LABELS: Record<LetterPosition, string> = {
   final: 'آخر الجذر',
 };
 
+const RELATION_KIND_LABELS: Record<RelationalEvidenceKind, string> = {
+  syntactic: 'نحوي / تركيبي',
+  semantic: 'دلالي',
+  discourse: 'سياقي / خطابي',
+  rhetorical: 'بلاغي',
+  other: 'أخرى',
+};
+
+const RELATION_STATUS_LABELS: Record<RelationalEvidenceStatus, string> = {
+  direct: 'يراه الباحث مباشراً',
+  inferred: 'استنباط الباحث',
+  uncertain: 'غير محسوم',
+};
+
 function FormField({
+
   label,
   value,
   onChangeText,
@@ -199,6 +220,51 @@ function GenerationCard({ item, onDelete }: { item: SavedHeritageGeneration; onD
   );
 }
 
+function RelationalEvidenceCard({
+  item,
+  source,
+  onDelete,
+}: {
+  item: RelationalEvidence;
+  source?: HeritageSource;
+  onDelete: () => void;
+}) {
+  return (
+    <Card style={styles.recordCard}>
+      <View style={styles.recordHeader}>
+        <View style={styles.hypothesisHeaderBadges}>
+          <Badge tone="violet">{RELATION_KIND_LABELS[item.relationKind]}</Badge>
+          <Badge tone={item.evidenceStatus === 'uncertain' ? 'gold' : 'green'}>تصنيف الباحث: {RELATION_STATUS_LABELS[item.evidenceStatus]}</Badge>
+        </View>
+        <Text style={styles.recordDate}>{new Date(item.createdAt).toLocaleDateString('ar')}</Text>
+      </View>
+      <Text style={styles.recordTitle}>{source ? `${source.book} · ${source.author}` : 'مصدر غير متاح'}</Text>
+      {source ? <Text style={styles.recordCitation}>{source.location || 'موضع المصدر غير محدد'} · {source.edition}</Text> : null}
+      <View style={styles.quoteBox}>
+        <Text style={styles.quoteLabel}>اقتباس حرفي محفوظ من المصدر</Text>
+        <Text selectable style={styles.quoteText}>{item.quotationSpan}</Text>
+      </View>
+      <View style={styles.relationTriple}>
+        <View style={styles.relationNode}>
+          <Text style={styles.detailLabel}>طرف نصي أول</Text>
+          <Text style={styles.relationNodeText}>{item.subjectSpan}</Text>
+        </View>
+        <Text style={styles.relationConnector}>← {item.relationLabel} ←</Text>
+        <View style={styles.relationNode}>
+          <Text style={styles.detailLabel}>طرف نصي ثانٍ</Text>
+          <Text style={styles.relationNodeText}>{item.objectSpan}</Text>
+        </View>
+      </View>
+      <View style={styles.recordDetail}>
+        <Text style={styles.detailLabel}>تفسير الباحث للعلاقة — ليس نصاً منقولاً</Text>
+        <Text style={styles.detailText}>{item.researcherInterpretation}</Text>
+      </View>
+      <Text style={styles.pairMeta}>حُفظت مواضع الطرفين والاقتباس داخل نص المصدر. فحص التطبيق يثبت المطابقة النصية فقط، ولا يصادق على القراءة.</Text>
+      <View style={styles.recordActions}><SmallAction label="حذف سجل العلاقة" onPress={onDelete} /></View>
+    </Card>
+  );
+}
+
 function ExperimentCard({ item, onDelete }: { item: ComparisonExperiment; onDelete: () => void }) {
   return (
     <Card style={styles.recordCard}>
@@ -254,6 +320,7 @@ export default function NotebookScreen() {
     trainingExamples,
     modelTrainedAt,
     letterHypotheses,
+    relationalEvidence,
     heritageGenerations,
     heritageModelTraining,
     ready,
@@ -264,6 +331,8 @@ export default function NotebookScreen() {
     addLetterHypothesis,
     deleteLetterHypothesis,
     setLetterHypothesisModelReady,
+    addRelationalEvidence,
+    deleteRelationalEvidence,
     deleteHeritageGeneration,
   } = useResearchNotebook();
   const [activeTab, setActiveTab] = useState<NotebookTab>('sources');
@@ -284,25 +353,40 @@ export default function NotebookScreen() {
   const [hypothesisMotifs, setHypothesisMotifs] = useState('');
   const [hypothesisModelReady, setHypothesisModelReady] = useState(false);
   const [hypothesisError, setHypothesisError] = useState('');
+  const [relationSourceId, setRelationSourceId] = useState<string | null>(null);
+  const [relationQuotation, setRelationQuotation] = useState('');
+  const [relationSubject, setRelationSubject] = useState('');
+  const [relationLabel, setRelationLabel] = useState('');
+  const [relationObject, setRelationObject] = useState('');
+  const [relationKind, setRelationKind] = useState<RelationalEvidenceKind>('syntactic');
+  const [relationStatus, setRelationStatus] = useState<RelationalEvidenceStatus>('inferred');
+  const [relationInterpretation, setRelationInterpretation] = useState('');
+  const [relationError, setRelationError] = useState('');
 
   const theorySources = useMemo(() => sources.filter((source) => source.category === 'letter-semantics'), [sources]);
   const selectedHypothesisSource = theorySources.find((source) => source.id === hypothesisSourceId);
+  const effectiveRelationSourceId = relationSourceId && sources.some((source) => source.id === relationSourceId)
+    ? relationSourceId
+    : sources[0]?.id ?? null;
+  const selectedRelationSource = sources.find((source) => source.id === effectiveRelationSourceId);
   const modelReadyHypothesisCount = letterHypotheses.filter((hypothesis) => hypothesis.modelReady).length;
   const activeRecordCount = activeTab === 'sources' ? sources.length
     : activeTab === 'hypotheses' ? letterHypotheses.length
-      : activeTab === 'experiments' ? experiments.length
-        : heritageGenerations.length;
+      : activeTab === 'relations' ? relationalEvidence.length
+        : activeTab === 'experiments' ? experiments.length
+          : heritageGenerations.length;
   const exportPayload = useMemo(() => JSON.stringify({
-    schema: 'miyaar-research-notebook/v2',
+    schema: 'miyaar-research-notebook/v3',
     exportedAt: new Date().toISOString(),
     sources,
     experiments,
     trainingExamples,
     modelTrainedAt,
     letterHypotheses,
+    relationalEvidence,
     heritageGenerations,
     heritageModelTraining,
-  }, null, 2), [sources, experiments, trainingExamples, modelTrainedAt, letterHypotheses, heritageGenerations, heritageModelTraining]);
+  }, null, 2), [sources, experiments, trainingExamples, modelTrainedAt, letterHypotheses, relationalEvidence, heritageGenerations, heritageModelTraining]);
 
   useEffect(() => {
     if (theorySources.length === 0) {
@@ -374,15 +458,68 @@ export default function NotebookScreen() {
     setActiveTab('hypotheses');
   };
 
+  const saveRelationalEvidence = () => {
+    if (!ready) return;
+    if (!selectedRelationSource) {
+      setRelationError('احفظ مصدراً موثقاً واختره قبل تسجيل العلاقة.');
+      return;
+    }
+    if (!relationLabel.trim() || !relationInterpretation.trim()) {
+      setRelationError('أدخل وسم العلاقة وتفسير الباحث، وافصلهما عن النص المنقول.');
+      return;
+    }
+
+    const spans = resolveRelationalSpans(selectedRelationSource.excerpt, {
+      quotation: relationQuotation,
+      subject: relationSubject,
+      object: relationObject,
+    });
+    if (!spans.valid) {
+      const fieldLabel = spans.field === 'quotation' ? 'مقتطف المصدر'
+        : spans.field === 'subject' ? 'الطرف الأول' : 'الطرف الثاني';
+      const issueText = spans.issue === 'empty' ? 'أدخل النص الحرفي.'
+        : spans.issue === 'missing' ? 'هذا النص غير موجود حرفياً في المقتطف المحفوظ.'
+          : 'يتكرر هذا النص؛ أدخل سياقاً أطول لتحديد موضع واحد.';
+      setRelationError(`${fieldLabel}: ${issueText}`);
+      return;
+    }
+
+    addRelationalEvidence({
+      sourceId: selectedRelationSource.id,
+      quotationSpan: relationQuotation.trim(),
+      quotationStart: spans.quotationStart,
+      quotationEnd: spans.quotationEnd,
+      subjectSpan: relationSubject.trim(),
+      subjectStart: spans.subjectStart,
+      subjectEnd: spans.subjectEnd,
+      relationLabel: relationLabel.trim(),
+      relationKind,
+      evidenceStatus: relationStatus,
+      objectSpan: relationObject.trim(),
+      objectStart: spans.objectStart,
+      objectEnd: spans.objectEnd,
+      researcherInterpretation: relationInterpretation.trim(),
+    });
+    setRelationQuotation('');
+    setRelationSubject('');
+    setRelationLabel('');
+    setRelationObject('');
+    setRelationInterpretation('');
+    setRelationStatus('inferred');
+    setRelationError('');
+    setActiveTab('relations');
+  };
+
   const deleteRecord = (kind: NotebookTab, id: string) => {
     const remove = () => {
       if (kind === 'sources') deleteSource(id);
       else if (kind === 'experiments') deleteExperiment(id);
       else if (kind === 'hypotheses') deleteLetterHypothesis(id);
+      else if (kind === 'relations') deleteRelationalEvidence(id);
       else deleteHeritageGeneration(id);
     };
     const message = kind === 'sources'
-      ? 'سيُحذف المصدر والفرضيات المرتبطة به؛ تبقى سجلات التوليد المحفوظة مع لقطات مصادرها.'
+      ? 'سيُحذف المصدر والفرضيات والعلاقات المرتبطة به؛ تبقى سجلات التوليد المحفوظة مع لقطات مصادرها.'
       : 'هل تريد حذف هذا السجل من الجهاز؟';
     if (Platform.OS === 'web') {
       if (window.confirm(message)) remove();
@@ -533,6 +670,71 @@ export default function NotebookScreen() {
           <PrimaryButton label="احفظ الفرضية المرتبطة بالمصدر" onPress={saveLetterHypothesis} disabled={!ready || theorySources.length === 0} trailing="＋" />
           <Text style={styles.privacyNote}>يُحفظ النص المنقول في سجل المصدر، والتفسير والعناصر التشغيلية في خانات منفصلة. لا يقرأ النموذج الاقتباس آلياً؛ ولا يتدرّب على العناصر إلا بعد تفعيل الفرضية صراحةً.</Text>
         </Card>
+      ) : activeTab === 'relations' ? (
+        <Card style={styles.formCard}>
+          <SectionHeading eyebrow="تمثيل علائقي موثّق" title="سجّل علاقة بين عبارتين" trailing={<Badge tone="violet">إدخال الباحث</Badge>} />
+          <Text style={styles.privacyNote}>هذه أداة لتدوين قراءة الباحث على طريقة النظم، وليست محللاً نحوياً. تتحقق من وجود النصوص حرفياً داخل المصدر المحفوظ فقط؛ ولا تثبت صحة العلاقة أو التأويل.</Text>
+          {sources.length ? (
+            <View style={styles.fieldGroup}>
+              <Text style={styles.fieldLabel}>المصدر الموثّق *</Text>
+              <HorizontalScroll>
+                {sources.map((source) => {
+                  const selected = source.id === effectiveRelationSourceId;
+                  return (
+                    <Pressable key={source.id} onPress={() => setRelationSourceId(source.id)} style={[styles.sourceChip, selected && styles.sourceChipSelected]}>
+                      <Text numberOfLines={1} style={[styles.sourceChipText, selected && styles.sourceChipTextSelected]}>{source.book} · {source.author}</Text>
+                    </Pressable>
+                  );
+                })}
+              </HorizontalScroll>
+              {selectedRelationSource ? (
+                <View style={styles.quoteBox}>
+                  <Text style={styles.quoteLabel}>المقتطف المحفوظ — انسخ منه الأطراف والنص الداعم</Text>
+                  <Text selectable style={styles.quoteText}>{selectedRelationSource.excerpt}</Text>
+                  <Text style={styles.recordCitation}>{selectedRelationSource.location || 'موضع غير محدد'} · {selectedRelationSource.edition}</Text>
+                </View>
+              ) : null}
+            </View>
+          ) : (
+            <Text style={styles.formError}>احفظ مصدراً ومقتطفاً أولاً؛ تُبنى العلاقة على نص موثق.</Text>
+          )}
+          <FormField label="الاقتباس الحرفي الذي يسند القراءة *" value={relationQuotation} onChangeText={setRelationQuotation} placeholder="يجب أن يطابق جزءاً فريداً من المقتطف المحفوظ" multiline />
+          <View style={styles.fieldRow}>
+            <View style={styles.flexField}><FormField label="الطرف النصي الأول *" value={relationSubject} onChangeText={setRelationSubject} placeholder="عبارة واردة حرفياً في الاقتباس" /></View>
+            <View style={styles.flexField}><FormField label="الطرف النصي الثاني *" value={relationObject} onChangeText={setRelationObject} placeholder="عبارة ثانية واردة حرفياً" /></View>
+          </View>
+          <FormField label="وسم العلاقة الذي يضعه الباحث *" value={relationLabel} onChangeText={setRelationLabel} placeholder="مثال: تعلّق الفعل بالاسم / تقييد المعنى" />
+          <View style={styles.fieldGroup}>
+            <Text style={styles.fieldLabel}>نوع العلاقة</Text>
+            <View style={styles.categoryRow}>
+              {(Object.keys(RELATION_KIND_LABELS) as RelationalEvidenceKind[]).map((option) => {
+                const selected = option === relationKind;
+                return (
+                  <Pressable key={option} onPress={() => setRelationKind(option)} style={[styles.categoryChip, selected && styles.categoryChipSelected]}>
+                    <Text style={[styles.categoryText, selected && styles.categoryTextSelected]}>{RELATION_KIND_LABELS[option]}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+          <View style={styles.fieldGroup}>
+            <Text style={styles.fieldLabel}>صفة القراءة بحسب الباحث</Text>
+            <View style={styles.categoryRow}>
+              {(Object.keys(RELATION_STATUS_LABELS) as RelationalEvidenceStatus[]).map((option) => {
+                const selected = option === relationStatus;
+                return (
+                  <Pressable key={option} onPress={() => setRelationStatus(option)} style={[styles.categoryChip, selected && styles.categoryChipSelected]}>
+                    <Text style={[styles.categoryText, selected && styles.categoryTextSelected]}>{RELATION_STATUS_LABELS[option]}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+          <FormField label="تفسير الباحث وحدود القراءة *" value={relationInterpretation} onChangeText={setRelationInterpretation} placeholder="اشرح ما الذي يربط الطرفين، وما الذي يبقى احتمالاً أو خلافاً…" multiline />
+          {relationError ? <Text style={styles.formError}>{relationError}</Text> : null}
+          <PrimaryButton label="احفظ العلاقة مع مواضعها" onPress={saveRelationalEvidence} disabled={!ready || sources.length === 0} trailing="＋" />
+          <Text style={styles.privacyNote}>يُسجل الدفتر مواضع الاقتباس والطرفين كإزاحات UTF-16 من بداية مقتطف المصدر. إذا تكرر النص، أدخل سياقاً أطول لتحديد موضع واحد.</Text>
+        </Card>
       ) : null}
 
       <View style={styles.listHeader}>
@@ -540,6 +742,7 @@ export default function NotebookScreen() {
           {([
             { key: 'sources', label: `مصادر ${formatArabicNumber(sources.length)}` },
             { key: 'hypotheses', label: `فرضيات ${formatArabicNumber(letterHypotheses.length)}` },
+            { key: 'relations', label: `علاقات ${formatArabicNumber(relationalEvidence.length)}` },
             { key: 'experiments', label: `تجارب ${formatArabicNumber(experiments.length)}` },
             { key: 'generations', label: `توليد ${formatArabicNumber(heritageGenerations.length)}` },
           ] as Array<{ key: NotebookTab; label: string }>).map((tab) => (
@@ -555,18 +758,20 @@ export default function NotebookScreen() {
         <Card><Text style={styles.emptyText}>يُحمّل الدفتر المحفوظ…</Text></Card>
       ) : activeRecordCount === 0 ? (
         <View style={styles.emptyState}>
-          <Text style={styles.emptyMark}>{activeTab === 'sources' ? '١' : activeTab === 'hypotheses' ? '٢' : activeTab === 'experiments' ? '٣' : '٤'}</Text>
+          <Text style={styles.emptyMark}>{activeTab === 'sources' ? '١' : activeTab === 'hypotheses' ? '٢' : activeTab === 'relations' ? '٣' : activeTab === 'experiments' ? '٤' : '٥'}</Text>
           <Text style={styles.emptyTitle}>
             {activeTab === 'sources' ? 'ابدأ بتوثيق مصدر، لا بذاكرة غير موثقة.'
               : activeTab === 'hypotheses' ? 'سجّل فرضية مرتبطة بمقتطف مصدر.'
-                : activeTab === 'experiments' ? 'احفظ مقارنة من تبويب المقارنة.'
-                  : 'ستظهر هنا المخرجات التي تحفظها من تبويب التوليد.'}
+                : activeTab === 'relations' ? 'سجّل علاقة بين عبارتين مع موضع الدليل.'
+                  : activeTab === 'experiments' ? 'احفظ مقارنة من تبويب المقارنة.'
+                    : 'ستظهر هنا المخرجات التي تحفظها من تبويب التوليد.'}
           </Text>
           <Text style={styles.emptyText}>
             {activeTab === 'sources' ? 'أدخل الطبعة والموضع والنص المنقول، ثم افصل تأويلك عنه.'
               : activeTab === 'hypotheses' ? 'لكل فرضية حرف ومجال وتأويل وعناصر دلالية؛ لا تدخل النموذج قبل تفعيلها صراحةً.'
-                : activeTab === 'experiments' ? 'كل مقارنة محفوظة تتضمن السؤال والأشكال والجذور والأوزان والمقاييس.'
-                  : 'يحفظ سجل التوليد لقطة من الاقتباس والفرضيات المستخدمة.'}
+                : activeTab === 'relations' ? 'الاقتباس والطرفان يُطابقون النص المحفوظ حرفياً؛ أما وسم العلاقة وتفسيرها فمن إدخال الباحث.'
+                  : activeTab === 'experiments' ? 'كل مقارنة محفوظة تتضمن السؤال والأشكال والجذور والأوزان والمقاييس.'
+                    : 'يحفظ سجل التوليد لقطة من الاقتباس والفرضيات المستخدمة.'}
           </Text>
         </View>
       ) : activeTab === 'sources' ? (
@@ -581,6 +786,15 @@ export default function NotebookScreen() {
             onToggleModelReady={() => setLetterHypothesisModelReady(item.id, !item.modelReady)}
           />
         ))
+      ) : activeTab === 'relations' ? (
+        relationalEvidence.map((item) => (
+          <RelationalEvidenceCard
+            key={item.id}
+            item={item}
+            source={sources.find((source) => source.id === item.sourceId)}
+            onDelete={() => deleteRecord('relations', item.id)}
+          />
+        ))
       ) : activeTab === 'experiments' ? (
         experiments.map((item) => <ExperimentCard key={item.id} item={item} onDelete={() => deleteRecord('experiments', item.id)} />)
       ) : (
@@ -589,7 +803,7 @@ export default function NotebookScreen() {
 
       <View style={styles.provenanceCallout}>
         <Text style={styles.provenanceTitle}>قاعدة الدفتر</Text>
-        <Text style={styles.provenanceText}>الاقتباس، وتأويل الباحث، والعناصر التي يتعلمها النموذج، والناتج المولّد أربع طبقات منفصلة. لا ينسب الدفتر الناتج إلى المؤلف، ولا يعني تسجيل الفرضية إثباتها.</Text>
+        <Text style={styles.provenanceText}>الاقتباس، والعلاقة التي يسجلها الباحث، وتأويل الباحث، والعناصر التي يتعلمها النموذج، والناتج المولّد طبقات منفصلة. مطابقة النص حرفياً لا تثبت القراءة؛ ولا ينسب الدفتر الناتج إلى المؤلف.</Text>
       </View>
     </AppShell>
   );
@@ -650,6 +864,10 @@ const styles = StyleSheet.create({
   quoteBox: { borderRightWidth: 3, borderRightColor: colors.teal, backgroundColor: '#F7F8F3', borderRadius: 12, padding: 12, gap: 6 },
   quoteLabel: { color: colors.teal, fontSize: 9, fontWeight: '800', textAlign: 'right' },
   quoteText: { color: colors.ink, fontSize: 13, lineHeight: 22, textAlign: 'right', writingDirection: 'rtl' },
+  relationTriple: { flexDirection: 'row-reverse', alignItems: 'stretch', gap: 6 },
+  relationNode: { flex: 1, minWidth: 75, borderRadius: 12, backgroundColor: colors.mintSoft, padding: 9, gap: 4, alignItems: 'flex-start' },
+  relationNodeText: { color: colors.forest, fontSize: 12, lineHeight: 19, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
+  relationConnector: { maxWidth: 105, alignSelf: 'center', color: colors.violet, fontSize: 9, lineHeight: 15, fontWeight: '800', textAlign: 'center', writingDirection: 'rtl' },
   recordDetail: { gap: 4 },
   motifsBox: { backgroundColor: colors.mintSoft, borderRadius: 12, padding: 10, gap: 4 },
   generatedRow: { backgroundColor: '#F7F8F3', borderRadius: 11, padding: 10, gap: 4 },

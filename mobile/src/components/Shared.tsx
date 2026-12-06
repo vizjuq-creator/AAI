@@ -66,10 +66,10 @@ export function AppShell({ active, children }: { active: ScreenName; children: R
                     accessibilityRole="tab"
                     accessibilityState={{ selected }}
                     accessibilityLabel={item.label}
-                    style={[styles.navItem, selected && styles.navItemSelected]}
+                    style={StyleSheet.flatten([styles.navItem, selected && styles.navItemSelected])}
                   >
-                    <Text style={[styles.navGlyph, selected && styles.navGlyphSelected]}>{item.glyph}</Text>
-                    <Text style={[styles.navLabel, selected && styles.navLabelSelected]}>{item.label}</Text>
+                    <Text style={StyleSheet.flatten([styles.navGlyph, selected && styles.navGlyphSelected])}>{item.glyph}</Text>
+                    <Text style={StyleSheet.flatten([styles.navLabel, selected && styles.navLabelSelected])}>{item.label}</Text>
                   </Pressable>
                 </Link>
               );
