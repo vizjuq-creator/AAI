@@ -22,11 +22,14 @@ import {
   OPENARABEE_TRILITERAL_PATTERNS,
   ROOT_HELDOUT_RULE_EVALUATION,
   analyzeWithDerivationRules,
+  buildLicensedConjugationTrainingSet,
   buildLicensedMorphologyTrainingSet,
   canonicalRootKey,
   deriveWithPattern,
   evaluateRulesOnHeldOutRoots,
+  getNormalizedPatternLabel,
   lookupLicensedMorphology,
+  normalizeLicensedTrainingExample,
   splitExamplesByRoot,
 } from './morphology.ts';
 import {
@@ -36,11 +39,45 @@ import {
   trainHeritageMeaningModel,
 } from './heritageGenerator.ts';
 import { resolveRelationalSpans } from './relationalEvidence.ts';
+import { extractLicensedMorphologyRelations, runAutomaticMorphologyExperiment } from './morphologyExperiment.ts';
+import { ARABIC_WORDNET_SOURCE, lookupArabicWordNet, partOfSpeechArabic } from './arabicWordNet.ts';
 
 test('normalization removes tashkeel and folds selected alef variants', () => {
   assert.equal(normalizeArabic('مَكْتَبَةٌ'), 'مكتبة');
   assert.equal(normalizeArabic('إِسْتِخْرَاج'), 'استخراج');
   assert.equal(normalizeArabic('هٰذَا'), 'هذا');
+});
+
+test('Arabic WordNet lookups keep licensed provenance, distinct senses, and typed relation evidence', async () => {
+  assert.equal(ARABIC_WORDNET_SOURCE.version, '4.1.0');
+  assert.equal(ARABIC_WORDNET_SOURCE.release, 'v4.1.0');
+  assert.equal(ARABIC_WORDNET_SOURCE.doi, 'https://doi.org/10.5281/zenodo.18872077');
+  assert.match(ARABIC_WORDNET_SOURCE.licenseName, /CC BY 4\.0/u);
+  assert.equal(partOfSpeechArabic('n'), 'اسم');
+
+  const lookup = await lookupArabicWordNet('كتاب');
+  assert.equal(lookup.matchType, 'unvocalized');
+  assert.equal(lookup.totalSenses, 3);
+  assert.equal(lookup.senses.length, 3);
+  assert.ok(lookup.senses.every((sense) => sense.id.startsWith('awn4-') && sense.definitions.length > 0));
+  assert.ok(lookup.senses.some((sense) => sense.relationCount > 0 && sense.relatedSenses.length > 0));
+  assert.ok(lookup.senses.some((sense) => sense.relatedSenses.some((related) => related.definition.length > 0)));
+});
+
+test('vocalized Arabic WordNet queries use exact lemma matches before unvocalized fallback', async () => {
+  const lookup = await lookupArabicWordNet('كَتَبَ');
+  assert.equal(lookup.matchType, 'exact-vocalized');
+  assert.ok(lookup.totalSenses > 0);
+  assert.ok(lookup.senses.every((sense) => sense.lemmas.some((lemma) => lemma === 'كَتَبَ')));
+
+  const mismatchedMarks = await lookupArabicWordNet('كَتُب');
+  assert.equal(mismatchedMarks.matchType, 'diacritics-fallback');
+  assert.ok(mismatchedMarks.totalSenses > 0);
+
+  const ambiguous = await lookupArabicWordNet('علم');
+  assert.equal(ambiguous.matchType, 'unvocalized');
+  assert.ok(ambiguous.totalSenses > 1);
+  assert.ok(ambiguous.bareSpellingSenses >= ambiguous.totalSenses);
 });
 
 test('pinned licensed morphology data retains provenance and a root-disjoint split', () => {
@@ -74,6 +111,146 @@ test('pinned licensed morphology data retains provenance and a root-disjoint spl
     { id: 'three', root: 'علم' },
   ]);
   assert.equal(grouped[0]?.split, grouped[1]?.split);
+});
+
+test('licensed weights are normalized from form/vowel metadata and retain their source labels', () => {
+  const getParadigm = (id: string) => {
+    const paradigm = AR_CONJUGATION_PARADIGMS.find((item) => item.id === id);
+    assert.ok(paradigm);
+    return paradigm;
+  };
+
+  const expectedById = [
+    { id: '002_143', label: 'فَعُلَ', sourceLabel: 'فعُل يفعُل', imperfectPattern: 'يَفْعُلُ' },
+    { id: '003_143', label: 'فَعُلَ', sourceLabel: 'فعُل يفعُل', imperfectPattern: 'يَفْعُلُ' },
+    { id: '004_212', label: 'فَاعَلَ', sourceLabel: 'فاعل' },
+    { id: '005_260', label: 'اِفْتَعَلَ', sourceLabel: 'افتعل' },
+  ];
+  for (const expected of expectedById) {
+    const result = getNormalizedPatternLabel(getParadigm(expected.id));
+    assert.equal(result.label, expected.label);
+    assert.equal(result.sourceLabel, expected.sourceLabel);
+    assert.equal(result.imperfectPattern, expected.imperfectPattern);
+    assert.equal(result.evidence, 'source-form-verified');
+  }
+
+  const paradigms = AR_CONJUGATION_PARADIGMS.filter((item) => item.recordType === 'lexical-paradigm');
+  const evidenceCounts = paradigms.reduce<Record<string, number>>((counts, paradigm) => {
+    const evidence = getNormalizedPatternLabel(paradigm).evidence;
+    counts[evidence] = (counts[evidence] ?? 0) + 1;
+    return counts;
+  }, {});
+  assert.equal(evidenceCounts['source-form-verified'], 416);
+  assert.equal(evidenceCounts['source-label-only'], 66);
+  assert.equal(evidenceCounts['source-form-mismatch'] ?? 0, 0);
+
+  const imported = buildLicensedMorphologyTrainingSet().find((example) => example.datasetLabel.includes(' · 004_212 ·'));
+  assert.ok(imported);
+  assert.equal(imported.pattern, 'فَاعَلَ');
+  assert.equal(imported.sourcePattern, 'فاعل');
+
+  const oldSavedExample = normalizeLicensedTrainingExample({
+    form: 'آخَذَ',
+    root: 'أخذ',
+    pattern: 'فاعل',
+    split: 'train' as const,
+    datasetId: AR_CONJUGATION_DATASET_ID,
+    datasetLabel: 'Wael Tellat · ar-conjugation · CC BY 4.0 · 004_212 · ص 262',
+  });
+  assert.equal(oldSavedExample.pattern, 'فَاعَلَ');
+  assert.equal(oldSavedExample.sourcePattern, 'فاعل');
+  assert.equal(oldSavedExample.patternEvidence, 'source-form-verified');
+
+  const oldFormIExample = normalizeLicensedTrainingExample({
+    form: 'رَؤُفَ',
+    root: 'رأف',
+    pattern: 'فعُل يفعُل',
+    split: 'test' as const,
+    datasetId: AR_CONJUGATION_DATASET_ID,
+    datasetLabel: 'Wael Tellat · ar-conjugation · CC BY 4.0 · 002_143 · ص 198',
+  });
+  assert.equal(oldFormIExample.pattern, 'فَعُلَ');
+  assert.equal(oldFormIExample.imperfectPattern, 'يَفْعُلُ');
+
+  const unsupported = getNormalizedPatternLabel(getParadigm('014_310'));
+  assert.equal(unsupported.evidence, 'source-label-only');
+  assert.equal(unsupported.label, unsupported.sourceLabel);
+
+  const inconsistent = getNormalizedPatternLabel({ ...getParadigm('002_143'), wazn: 'فاعل' });
+  assert.equal(inconsistent.evidence, 'source-form-mismatch');
+  assert.equal(inconsistent.label, 'فاعل');
+});
+
+test('licensed inflection import adds sourced imperfect and imperative samples without root leakage', () => {
+  const base = buildLicensedMorphologyTrainingSet();
+  const expanded = buildLicensedConjugationTrainingSet();
+  const exampleKey = (example: { form: string; root: string; pattern: string }) =>
+    `${example.form}|${canonicalRootKey(example.root)}|${example.pattern}`;
+  const baseKeys = new Set(base.map(exampleKey));
+  const baseSplitByRoot = new Map(base.map((example) => [canonicalRootKey(example.root), example.split]));
+  const expandedKeys = expanded.map(exampleKey);
+
+  assert.equal(expanded.length, 968);
+  assert.equal(new Set(expandedKeys).size, expanded.length);
+  assert.equal(expanded.filter((example) => !baseKeys.has(exampleKey(example))).length, 955);
+  assert.ok(expanded.every((example) => example.datasetVariant === 'selected-conjugations'));
+  assert.ok(expanded.every((example) => example.datasetId === AR_CONJUGATION_DATASET_ID));
+  assert.ok(expanded.every((example) => example.patternEvidence === 'source-form-verified' || example.patternEvidence === 'source-label-only'));
+  assert.ok(expanded.every((example) => example.datasetLabel.includes('ind.3ms') || example.datasetLabel.includes('imp.2ms')));
+  assert.ok(expanded.every((example) => !example.pattern.includes('يَفْ')));
+  assert.ok(expanded.every((example) => baseSplitByRoot.get(canonicalRootKey(example.root)) === example.split));
+  const trainRoots = new Set(expanded.filter((example) => example.split === 'train').map((example) => canonicalRootKey(example.root)));
+  const testRoots = new Set(expanded.filter((example) => example.split === 'test').map((example) => canonicalRootKey(example.root)));
+  assert.equal([...trainRoots].filter((root) => testRoots.has(root)).length, 0);
+});
+
+test('automatic relation extraction creates a sourced morphology graph from licensed fields', () => {
+  const graph = extractLicensedMorphologyRelations();
+  assert.equal(graph.rootCount, 387);
+  assert.equal(graph.lemmaCount, 481);
+  assert.equal(graph.patternCount, 19);
+  assert.equal(graph.uniqueSurfaceCount, 15_801);
+  assert.equal(graph.ambiguousSurfaceCount, 18);
+  assert.equal(graph.rootLemmaRelations, 482);
+  assert.equal(graph.lemmaPatternRelations, 482);
+  assert.equal(graph.inflectionRelations, 15_942);
+  assert.equal(graph.derivedFormRelations, 1_404);
+  assert.equal(graph.totalRelations, 18_310);
+
+  const rootRelation = graph.relations.find((relation) => relation.subject === 'رأف'
+    && relation.object === 'رَؤُفَ' && relation.kind === 'root-to-lemma');
+  assert.ok(rootRelation);
+  assert.match(rootRelation.source, /002_143/);
+  const patternRelation = graph.relations.find((relation) => relation.subject === 'رَؤُفَ'
+    && relation.object === 'فَعُلَ' && relation.kind === 'lemma-to-past-pattern');
+  assert.ok(patternRelation);
+  assert.equal(patternRelation.predicate, 'وزن الماضي');
+});
+
+test('automatic experiment extracts, trains, and evaluates with a root-held-out split', () => {
+  const experiment = runAutomaticMorphologyExperiment();
+  assert.equal(experiment.examples, 1_436);
+  assert.equal(experiment.trainingExamples, 1_161);
+  assert.equal(experiment.testExamples, 275);
+  assert.equal(experiment.trainingRoots, 310);
+  assert.equal(experiment.testRoots, 77);
+  assert.equal(experiment.patternClassifier.exampleCount, 1_161);
+  assert.equal(experiment.patternEvaluation.total, 275);
+  assert.equal(experiment.patternEvaluation.correct, 157);
+  assert.equal(experiment.patternEvaluation.accuracyPercent, 57);
+  assert.equal(experiment.patternEvaluation.macroF1Percent, 53);
+  assert.equal(experiment.patternEvaluation.majorityBaselineCorrect, 51);
+  assert.equal(experiment.patternEvaluation.majorityBaselineAccuracyPercent, 19);
+  assert.equal(experiment.patternEvaluation.trainPatternCount, 19);
+  assert.equal(experiment.patternEvaluation.testPatternCount, 18);
+  assert.equal(experiment.patternEvaluation.unseenTestPatternCount, 0);
+  assert.deepEqual(experiment.ruleEvaluation, {
+    testRoots: 12,
+    pastCorrect: 8,
+    pastForms: 12,
+    imperfectCorrect: 8,
+    imperfectForms: 12,
+  });
 });
 
 test('verified templates generate forms and reverse-match only their stated scope', () => {

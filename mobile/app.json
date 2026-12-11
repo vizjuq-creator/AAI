@@ -2,7 +2,7 @@
   "expo": {
     "name": "مِعيار",
     "slug": "miyaar-arabic-lab",
-    "description": "مختبر محلي لتجارب صرف العربية والتمثيل الصواتي.",
+    "description": "مختبر محلي لتجارب صرف العربية وشواهد معجمية دلالية وتمثيل صواتي.",
     "scheme": "miyaar",
     "version": "0.1.0",
     "orientation": "portrait",

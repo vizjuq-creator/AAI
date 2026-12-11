@@ -32,10 +32,15 @@ import { useResearchNotebook, type MorphologyTrainingExample, type TrainingSplit
 import {
   AR_CONJUGATION_DATASET_ID,
   AR_CONJUGATION_DATASET_LABEL,
+  buildLicensedConjugationTrainingSet,
   buildLicensedMorphologyTrainingSet,
   canonicalRootKey,
   splitExamplesByRoot,
 } from '../core/morphology';
+import {
+  runAutomaticMorphologyExperiment,
+  type AutomaticMorphologyExperiment,
+} from '../core/morphologyExperiment';
 import { colors } from '../theme';
 
 type TrainedMorphologyModel = { root: HdcClassifier; pattern: HdcClassifier };
@@ -73,7 +78,19 @@ function TrainingExampleRow({
           <ArabicText style={styles.exampleForm}>{example.form}</ArabicText>
           <Badge tone={example.split === 'train' ? 'green' : 'gold'}>{example.split === 'train' ? 'تدريب' : 'اختبار'}</Badge>
         </View>
-        <Text style={styles.exampleLabels}>الجذر: {example.root} · الوزن: {example.pattern}</Text>
+        <Text style={styles.exampleLabels}>الجذر: {example.root}</Text>
+        <Text style={styles.patternValue}>وزن الماضي: {example.pattern}</Text>
+        {example.imperfectPattern ? <Text style={styles.exampleImperfectPattern}>صيغة المضارع المرجعية (منفصلة عن الوزن): {example.imperfectPattern}</Text> : null}
+        {example.patternEvidence === 'source-form-verified' ? (
+          <Text style={styles.patternVerified}>قالب مشكول موحّد آلياً من نوع الصيغة وحركات المصدر</Text>
+        ) : example.patternEvidence === 'source-form-mismatch' ? (
+          <Text style={styles.patternWarning}>تعارض بين تسمية الوزن وبيانات الصيغة؛ أُبقيت تسمية المصدر بلا تعديل.</Text>
+        ) : example.patternEvidence === 'source-label-only' ? (
+          <Text style={styles.patternSourceOnly}>وزن المصدر محفوظ كما ورد؛ لا تتوفر قاعدة تحويل موثوقة لهذه الصيغة.</Text>
+        ) : null}
+        {example.sourcePattern && example.sourcePattern !== example.pattern ? (
+          <Text style={styles.exampleSourcePattern}>وسم المصدر الأصلي (قد يجمع الماضي والمضارع): {example.sourcePattern}</Text>
+        ) : null}
         {example.datasetLabel || example.heritageSourceLabel ? <Text style={styles.exampleSource}>المصدر: {example.datasetLabel ?? example.heritageSourceLabel}</Text> : null}
       </View>
       <View style={styles.exampleActions}>
@@ -93,14 +110,23 @@ function TrainingExampleRow({
   );
 }
 
-function EvaluationCard({ title, total, accuracy }: { title: string; total: number; accuracy: number | null }) {
+function EvaluationCard({ title, total, accuracy, emptyNote }: {
+  title: string;
+  total: number;
+  accuracy: number | null;
+  emptyNote?: string;
+}) {
   return (
     <View style={styles.evaluationCell}>
       <Text style={styles.evaluationLabel}>{title}</Text>
       <Text style={styles.evaluationValue}>{accuracy === null ? '—' : `${formatArabicNumber(accuracy)}٪`}</Text>
-      <Text style={styles.evaluationCaption}>{total ? `${formatArabicNumber(total)} عينة اختبار` : 'لا توجد عينات اختبار'}</Text>
+      <Text style={styles.evaluationCaption}>{total ? `${formatArabicNumber(total)} عينة اختبار` : emptyNote ?? 'لا توجد عينات اختبار'}</Text>
     </View>
   );
+}
+
+function trainingExampleKey(example: Pick<MorphologyTrainingExample, 'form' | 'root' | 'pattern'>): string {
+  return `${example.form}|${canonicalRootKey(example.root)}|${example.pattern}`;
 }
 
 export default function TrainerScreen() {
@@ -125,8 +151,19 @@ export default function TrainerScreen() {
   const [inferenceInput, setInferenceInput] = useState('مَكْتَبَة');
   const [error, setError] = useState('');
   const [training, setTraining] = useState(false);
+  const [automaticRunning, setAutomaticRunning] = useState(false);
+  const [automaticError, setAutomaticError] = useState('');
+  const [automaticExperiment, setAutomaticExperiment] = useState<AutomaticMorphologyExperiment | null>(null);
   const licensedTrainingSet = useMemo(() => buildLicensedMorphologyTrainingSet(), []);
-  const importedLicensedCount = trainingExamples.filter((example) => example.datasetId === AR_CONJUGATION_DATASET_ID).length;
+  const selectedConjugationSet = useMemo(() => buildLicensedConjugationTrainingSet(), []);
+  const existingLicensedKeys = useMemo(() => new Set(trainingExamples
+    .filter((example) => example.datasetId === AR_CONJUGATION_DATASET_ID)
+    .map(trainingExampleKey)), [trainingExamples]);
+  const importedLicensedCount = licensedTrainingSet.filter((example) => existingLicensedKeys.has(trainingExampleKey(example))).length;
+  const importedConjugationCount = trainingExamples.filter((example) => example.datasetId === AR_CONJUGATION_DATASET_ID
+    && example.datasetVariant === 'selected-conjugations').length;
+  const missingLicensedCount = licensedTrainingSet.filter((example) => !existingLicensedKeys.has(trainingExampleKey(example))).length;
+  const missingConjugationCount = selectedConjugationSet.filter((example) => !existingLicensedKeys.has(trainingExampleKey(example))).length;
 
   const trainExamples = useMemo(() => trainingExamples.filter((example) => example.split === 'train'), [trainingExamples]);
   const testExamples = useMemo(() => trainingExamples.filter((example) => example.split === 'test'), [trainingExamples]);
@@ -139,10 +176,13 @@ export default function TrainerScreen() {
   }, [modelTrainedAt, trainExamples]);
 
   const rootPrediction = model ? predictHdcClassifier(model.root, inferenceInput) : null;
-  const patternPrediction = model ? predictHdcClassifier(model.pattern, inferenceInput) : null;
+  const activePatternClassifier = model?.pattern ?? automaticExperiment?.patternClassifier ?? null;
+  const patternPrediction = activePatternClassifier ? predictHdcClassifier(activePatternClassifier, inferenceInput) : null;
+  const trainRootKeys = useMemo(() => new Set(trainExamples.map((example) => canonicalRootKey(example.root)).filter(Boolean)), [trainExamples]);
+  const seenRootTestExamples = useMemo(() => testExamples.filter((example) => trainRootKeys.has(canonicalRootKey(example.root))), [testExamples, trainRootKeys]);
   const rootEvaluation = model ? evaluateHdcClassifier(
     model.root,
-    testExamples.map((example) => ({ text: example.form, label: example.root })),
+    seenRootTestExamples.map((example) => ({ text: example.form, label: example.root })),
   ) : null;
   const patternEvaluation = model ? evaluateHdcClassifier(
     model.pattern,
@@ -169,13 +209,29 @@ export default function TrainerScreen() {
 
   const importLicensedDataset = () => {
     if (!ready) return;
-    const existingKeys = new Set(trainingExamples
-      .filter((example) => example.datasetId === AR_CONJUGATION_DATASET_ID)
-      .map((example) => `${example.form}|${canonicalRootKey(example.root)}|${example.pattern}`));
-    const additions = licensedTrainingSet.filter((example) =>
-      !existingKeys.has(`${example.form}|${canonicalRootKey(example.root)}|${example.pattern}`),
-    );
+    const additions = licensedTrainingSet.filter((example) => !existingLicensedKeys.has(trainingExampleKey(example)));
     if (additions.length > 0) addTrainingExamples(additions);
+  };
+
+  const importSelectedConjugations = () => {
+    if (!ready) return;
+    const additions = selectedConjugationSet.filter((example) => !existingLicensedKeys.has(trainingExampleKey(example)));
+    if (additions.length > 0) addTrainingExamples(additions);
+  };
+
+  const runAutomaticExperiment = () => {
+    if (!ready || automaticRunning) return;
+    setAutomaticRunning(true);
+    setAutomaticError('');
+    setTimeout(() => {
+      try {
+        setAutomaticExperiment(runAutomaticMorphologyExperiment());
+      } catch {
+        setAutomaticError('تعذر تشغيل التجربة المحلية. أعد تحميل الصفحة ثم حاول مجدداً.');
+      } finally {
+        setAutomaticRunning(false);
+      }
+    }, 40);
   };
 
   const reassignRootHoldoutSplit = () => {
@@ -259,18 +315,19 @@ export default function TrainerScreen() {
       <View style={styles.pageHeading}>
         <Badge tone="green">تدريب على الجهاز · HDC</Badge>
         <Text style={styles.pageTitle}>درّب نموذجاً صغيراً واختبره.</Text>
-        <Text style={styles.pageCopy}>هذه أول حلقة تدريب فعلية: يتعلّم مصنّف بمتجهات ثنائية نماذج أولية للجذر والوزن من أمثلتك، ثم يعطي تنبؤاً محلياً على الهاتف.</Text>
+        <Text style={styles.pageCopy}>ابدأ بالتجربة الآلية المضمّنة: يستخرج التطبيق علاقات الصرف، ويدرّب مصنف الوزن، ويقيسه على جذور محجوبة. إدخال الأمثلة يدوياً مسار اختياري فقط.</Text>
       </View>
 
       <View style={styles.modelCallout}>
         <View style={styles.modelMark}><Text style={styles.modelMarkText}>01</Text></View>
         <View style={styles.modelCalloutCopy}>
           <Text style={styles.modelCalloutTitle}>ما الذي يُدرَّب هنا؟</Text>
-          <Text style={styles.modelCalloutText}>مصنّف HDC بإشراف: يجمع السمات النطقية التقريبية للحروف وعلامات التشكيل المكتوبة عند وجودها؛ والكتابة غير المشكولة لا تُعامل كسكون. ثم يختار أقرب نموذج أولي بمسافة Hamming. ليس نموذجاً توليدياً ولا دليلاً على تعميم لغوي واسع.</Text>
+          <Text style={styles.modelCalloutText}>في التجربة الآلية يتعلم HDC قالب وزن الماضي من المجموعة المرخّصة، مستخدماً السمات النطقية التقريبية والتشكيل المكتوب عند وجوده؛ والكتابة غير المشكولة لا تُعامل كسكون. يختار أقرب نموذج أولي بمسافة Hamming. ليس نموذجاً توليدياً ولا دليلاً على تفسير المعنى.</Text>
         </View>
       </View>
 
       {storageError ? <Text style={styles.storageError}>تعذّر التخزين المحلي؛ صدّر بيانات الدفتر قبل إغلاق التطبيق.</Text> : null}
+      <Text style={styles.bodyNote}>الأرقام التالية تخص دفتر الأمثلة الاختياري فقط؛ البطاقة الآلية أدناه تستخرج بيانات المصدر وتدرب وتقيس دون نسخ يدوي إلى الدفتر.</Text>
 
       <View style={styles.metricsRow}>
         <MetricCard label="أمثلة تدريب" value={formatArabicNumber(trainExamples.length)} note={`${formatArabicNumber(rootClassCount)} جذور · ${formatArabicNumber(patternClassCount)} أوزان`} accent={colors.teal} />
@@ -278,19 +335,77 @@ export default function TrainerScreen() {
       </View>
       {rootOverlapCount > 0 ? <Text style={styles.overlapWarning}>تنبيه: {formatArabicNumber(rootOverlapCount)} جذراً تظهر في التدريب والاختبار. أعد التقسيم بالجذر قبل اعتماد النتيجة.</Text> : null}
 
+      <Card style={styles.automaticCard}>
+        <SectionHeading eyebrow="خط أنابيب صرفي · محلي بالكامل" title="استخرج العلاقات، درّب، وقِس تلقائياً" trailing={<Badge tone="green">دون إدخال يدوي</Badge>} />
+        <Text style={styles.bodyNote}>يقرأ التطبيق الجداول المرخّصة المضمّنة، ويبني علاقات الجذر ← اللمّة ← وزن الماضي ← التصريفات، ثم يدرّب مصنف HDC للوزن على جذور التدريب ويختبره على جذور محجوبة. لا يحتاج هذا المسار إلى كتابة أمثلة أو البحث عن تفسير؛ لا يستنتج معاني دلالية من النص، بل يستخرج العلاقات الصرفية المصرّح بها في المصدر.</Text>
+        <PrimaryButton
+          label={automaticRunning ? 'جارٍ استخراج العلاقات والتدريب والتقييم…' : automaticExperiment ? 'أعد تشغيل التجربة الموثّقة' : 'شغّل التجربة الكاملة الآن'}
+          onPress={runAutomaticExperiment}
+          disabled={!ready || automaticRunning}
+          trailing={automaticRunning ? '…' : '⚙'}
+        />
+        {automaticRunning ? <View style={styles.trainingProgress}><ActivityIndicator color={colors.teal} /><Text style={styles.bodyNote}>استخراج الرسم، تقسيم الجذور، بناء نماذج HDC، وحساب المقاييس…</Text></View> : null}
+        {automaticError ? <Text style={styles.errorText}>{automaticError}</Text> : null}
+        {automaticExperiment ? (
+          <View style={styles.automaticResults}>
+            <SectionHeading eyebrow="الرسم المستخرج من الحقول الموثّقة" title="علاقات صرفية جاهزة" />
+            <View style={styles.autoMetricsRow}>
+              <MetricCard label="علاقات" value={formatArabicNumber(automaticExperiment.graph.totalRelations)} note="كلها مرتبطة بسجل/صفحة" accent={colors.teal} />
+              <MetricCard label="جذور" value={formatArabicNumber(automaticExperiment.graph.rootCount)} note={`${formatArabicNumber(automaticExperiment.graph.lemmaCount)} لمّة`} accent={colors.gold} />
+              <MetricCard label="سطوح فريدة" value={formatArabicNumber(automaticExperiment.graph.uniqueSurfaceCount)} note={`${formatArabicNumber(automaticExperiment.graph.patternCount)} فئة وزن`} accent={colors.violet} />
+            </View>
+            <View style={styles.relationCounts}>
+              <Text style={styles.relationCountsText}>جذر–لمّة: {formatArabicNumber(automaticExperiment.graph.rootLemmaRelations)} · لمّة–وزن ماضٍ: {formatArabicNumber(automaticExperiment.graph.lemmaPatternRelations)} · تصريفات: {formatArabicNumber(automaticExperiment.graph.inflectionRelations)} · مشتقات اسمية: {formatArabicNumber(automaticExperiment.graph.derivedFormRelations)}</Text>
+              <Text style={styles.relationCountsText}>رسوم سطحية مرتبطة بأكثر من جذر: {formatArabicNumber(automaticExperiment.graph.ambiguousSurfaceCount)} — تُحفظ كالتباس ولا تُحسم آلياً.</Text>
+            </View>
+            <View style={styles.autoRelationList}>
+              {automaticExperiment.graph.relations.filter((relation) => relation.kind === 'root-to-lemma' || relation.kind === 'lemma-to-past-pattern').slice(0, 4).map((relation) => (
+                <View key={relation.id} style={styles.autoRelationRow}>
+                  <Text style={styles.autoRelationText}>{relation.subject} — {relation.predicate} → {relation.object}</Text>
+                  <Text style={styles.autoRelationSource}>{relation.source}</Text>
+                </View>
+              ))}
+            </View>
+
+            <SectionHeading eyebrow="تدريب واختبار بحسب الجذر" title="قياس قابل لإعادة الإنتاج" />
+            <Text style={styles.bodyNote}>{formatArabicNumber(automaticExperiment.trainingExamples)} مثال تدريب من {formatArabicNumber(automaticExperiment.trainingRoots)} جذراً؛ {formatArabicNumber(automaticExperiment.testExamples)} مثال اختبار من {formatArabicNumber(automaticExperiment.testRoots)} جذراً محجوباً. البذرة ثابتة: {automaticExperiment.seed}.</Text>
+            <View style={styles.autoMetricsRow}>
+              <MetricCard label="دقة وزن HDC" value={automaticExperiment.patternEvaluation.accuracyPercent === null ? '—' : `${formatArabicNumber(automaticExperiment.patternEvaluation.accuracyPercent)}٪`} note={`${formatArabicNumber(automaticExperiment.patternEvaluation.correct)}/${formatArabicNumber(automaticExperiment.patternEvaluation.total)} عينة`} accent={colors.teal} />
+              <MetricCard label="Macro-F1" value={automaticExperiment.patternEvaluation.macroF1Percent === null ? '—' : `${formatArabicNumber(automaticExperiment.patternEvaluation.macroF1Percent)}٪`} note={`${formatArabicNumber(automaticExperiment.patternEvaluation.testPatternCount)} أوزان في الاختبار`} accent={colors.violet} />
+              <MetricCard label="خط أساس الأكثر شيوعاً" value={automaticExperiment.patternEvaluation.majorityBaselineAccuracyPercent === null ? '—' : `${formatArabicNumber(automaticExperiment.patternEvaluation.majorityBaselineAccuracyPercent)}٪`} note={`${formatArabicNumber(automaticExperiment.patternEvaluation.majorityBaselineCorrect)}/${formatArabicNumber(automaticExperiment.patternEvaluation.total)} عينة`} accent={colors.gold} />
+            </View>
+            <View style={styles.autoMetricsRow}>
+              <MetricCard label="استدعاء القاعدة · ماضٍ" value={`${formatArabicNumber(automaticExperiment.ruleEvaluation.pastCorrect)}/${formatArabicNumber(automaticExperiment.ruleEvaluation.pastForms)}`} note="جذر + وزن ضمن المرشحين" accent={colors.coral} />
+              <MetricCard label="استدعاء القاعدة · مضارع" value={`${formatArabicNumber(automaticExperiment.ruleEvaluation.imperfectCorrect)}/${formatArabicNumber(automaticExperiment.ruleEvaluation.imperfectForms)}`} note="جذر + وزن ضمن المرشحين" accent={colors.coral} />
+            </View>
+            <Text style={styles.evaluationHint}>لا ندرّب مصنف HDC مغلقاً للجذر على أنه مستخرج للجذور الجديدة؛ ففئات التدريب لا تتضمن أسماء جذور الاختبار. يقيس هذا المسار استخراج الجذر باستدعاء مرشحات القواعد على شريحة مستقلة صغيرة. هذه نتائج صرفية من حقول المصدر، وليست تفسيراً دلالياً أو محللاً شاملاً.</Text>
+          </View>
+        ) : null}
+      </Card>
+
       <Card>
         <SectionHeading eyebrow="مجموعة خارجية مرخّصة" title="استورد بيانات تصريف الأفعال" trailing={<Badge tone="green">CC BY 4.0</Badge>} />
         <Text style={styles.bodyNote}>ar-conjugation: ٤٩٥ نموذجاً (٤٨٢ نموذجاً معجمياً و١٣ قالباً مجرداً مستبعداً من المطابقة والتدريب)، و٣٨٧ جذراً معجمياً. بعد هذا الاستبعاد يضم الفهرس ١٧٬٣٤٦ مدخلاً سطحياً تشمل التصريفات والأسماء المشتقة؛ ويستورد الزر أدناه مثالاً واحداً لكل نموذج مع الجذر والوزن، ولا يدرّب HDC تلقائياً.</Text>
         <Text style={styles.bodyNote}>يُحجز ٢٠٪ من الجذور ببذرة ثابتة؛ كل صيغ الجذر الواحد تبقى في القسم نفسه. إذا وجدت أمثلة سابقة للجذر، يحترم الاستيراد تقسيم الجذر الموجود ويمكنك إعادة التقسيم أدناه.</Text>
         <PrimaryButton
-          label={importedLicensedCount >= licensedTrainingSet.length
-            ? `المجموعة محمّلة · ${formatArabicNumber(importedLicensedCount)} مثالاً`
-            : `استورد ${formatArabicNumber(licensedTrainingSet.length - importedLicensedCount)} مثالاً مرخّصاً`}
+          label={missingLicensedCount === 0
+            ? `مجموعة اللمم محمّلة · ${formatArabicNumber(importedLicensedCount)} مثالاً`
+            : `استورد ${formatArabicNumber(missingLicensedCount)} لمّة مرخّصة`}
           onPress={importLicensedDataset}
-          disabled={!ready || importedLicensedCount >= licensedTrainingSet.length}
-          trailing={importedLicensedCount >= licensedTrainingSet.length ? '✓' : '↓'}
+          disabled={!ready || missingLicensedCount === 0}
+          trailing={missingLicensedCount === 0 ? '✓' : '↓'}
         />
+        <PrimaryButton
+          label={missingConjugationCount === 0
+            ? `صيغ المضارع والأمر محمّلة · ${formatArabicNumber(importedConjugationCount)} مثالاً`
+            : `أضف ${formatArabicNumber(missingConjugationCount)} صيغة موسومة إضافية`}
+          onPress={importSelectedConjugations}
+          disabled={!ready || missingConjugationCount === 0}
+          trailing={missingConjugationCount === 0 ? '✓' : '＋'}
+        />
+        <Text style={styles.bodyNote}>المجموعة الإضافية تأخذ المضارع للغائب المفرد المذكر والأمر للمخاطب المفرد المذكر من كل جدول، بحد أقصى ٩٦٨ صيغة قبل حذف التكرار مع مجموعة اللمم. تُستبعد الأسماء المشتقة حتى لا تُوسم بوزن فعل.</Text>
         <Text style={styles.datasetAttribution}>النسبة: {AR_CONJUGATION_DATASET_LABEL}؛ اعتماداً على معجم أنطوان الدحداح، الطبعة السادسة (٢٠٠٧). تفاصيل المصدر والتعديلات في docs/MORPHOLOGY_DATA_AR.md.</Text>
+        <Text style={styles.bodyNote}>وزن التدريب هنا هو قالب الماضي فقط، مشكولاً ومشتقاً من رمز الصيغة (ومن حركات المصدر في الباب الأول). يُعرض المضارع في سطر مستقل ولا يدخل في وسم الوزن؛ مثلاً «رَؤُفَ»: وزن الماضي «فَعُلَ»، ومضارعه المرجعي «يَفْعُلُ». «آخَذَ» وزن ماضيه «فَاعَلَ»، و«اِدَّعَمَ» «اِفْتَعَلَ» مع احتمال الإدغام في صورة السطح. تبقى تسمية المصدر الأصلية محفوظة للمراجعة. عند التعارض لا يُعاد كتابة الوسم، وتبقى الرباعية والصيغ النادرة كما وردت.</Text>
       </Card>
 
       <Card>
@@ -363,8 +478,13 @@ export default function TrainerScreen() {
           <View style={styles.evaluationPanel}>
             <Text style={styles.evaluationTitle}>الاختبار المحجوز — لا تُحسب أمثلة التدريب هنا</Text>
             <View style={styles.evaluationRow}>
-              <EvaluationCard title="دقة الجذر" total={rootEvaluation?.total ?? 0} accuracy={rootEvaluation?.accuracyPercent ?? null} />
-              <EvaluationCard title="دقة الوزن" total={patternEvaluation?.total ?? 0} accuracy={patternEvaluation?.accuracyPercent ?? null} />
+              <EvaluationCard
+                title={seenRootTestExamples.length ? 'دقة الجذر · فئات معروفة' : 'الجذر · فئات محجوبة'}
+                total={rootEvaluation?.total ?? 0}
+                accuracy={rootEvaluation?.accuracyPercent ?? null}
+                emptyNote="مصنف HDC مغلق؛ لا يقيس اسماً لم يظهر في التدريب"
+              />
+              <EvaluationCard title="دقة الوزن HDC" total={patternEvaluation?.total ?? 0} accuracy={patternEvaluation?.accuracyPercent ?? null} />
             </View>
             {!testExamples.length ? (
               <Text style={styles.evaluationHint}>عيّن بعض الجذور إلى «اختبار محجوز». زر كل مثال ينقل الجذر كاملاً لتجنّب تسربه بين القسمين.</Text>
@@ -381,15 +501,15 @@ export default function TrainerScreen() {
       </Card>
 
       <Card>
-        <SectionHeading eyebrow="استدلال محلي" title="جرّب صيغة جديدة" trailing={model ? <Badge tone="green">يعمل</Badge> : <Badge tone="neutral">يتطلب التدريب</Badge>} />
+        <SectionHeading eyebrow="استدلال محلي" title="جرّب صيغة جديدة" trailing={activePatternClassifier ? <Badge tone="green">HDC مفعّل</Badge> : <Badge tone="neutral">شغّل التدريب الآلي</Badge>} />
         <TextInput value={inferenceInput} onChangeText={setInferenceInput} placeholder="أدخل كلمة عربية" placeholderTextColor="#89938C" style={styles.input} textAlign="right" maxLength={80} />
-        {model ? (
+        {activePatternClassifier ? (
           <View style={styles.predictions}>
-            <ModelPrediction title="الجذر المتوقع" prediction={rootPrediction} />
-            <ModelPrediction title="الوزن المتوقع" prediction={patternPrediction} />
+            {model ? <ModelPrediction title="الجذر المتوقع · فئات التدريب فقط" prediction={rootPrediction} /> : <Text style={styles.bodyNote}>لم يدرّب المسار الآلي مصنف جذر مغلقاً؛ استخدم نتائج الفهرس والقواعد المستقلة لاستخراج الجذر.</Text>}
+            <ModelPrediction title="الوزن المتوقع · قالب الماضي" prediction={patternPrediction} />
           </View>
         ) : (
-          <Text style={styles.bodyNote}>أضف أمثلة تدريب ثم اضغط «درّب النموذج» لتفعيل الاستدلال.</Text>
+          <Text style={styles.bodyNote}>شغّل «التجربة الكاملة» أعلاه لتدريب HDC على البيانات المضمّنة واستخدامه هنا، دون إدخال أمثلة يدوياً.</Text>
         )}
       </Card>
 
@@ -429,6 +549,15 @@ const styles = StyleSheet.create({
   modelCalloutText: { color: '#C7D9CF', fontSize: 10, lineHeight: 17, textAlign: 'right', writingDirection: 'rtl' },
   storageError: { color: colors.coral, fontSize: 10, textAlign: 'right', fontWeight: '700' },
   metricsRow: { flexDirection: 'row-reverse', gap: 8 },
+  automaticCard: { borderColor: '#BFD8C8', borderWidth: 1.5 },
+  automaticResults: { gap: 10, paddingTop: 7, borderTopWidth: 1, borderColor: colors.line },
+  autoMetricsRow: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 },
+  relationCounts: { backgroundColor: colors.surfaceSoft, borderRadius: 12, padding: 11, gap: 5 },
+  relationCountsText: { color: colors.muted, fontSize: 9, lineHeight: 15, textAlign: 'right', writingDirection: 'rtl' },
+  autoRelationList: { borderTopWidth: 1, borderColor: colors.line },
+  autoRelationRow: { paddingVertical: 8, gap: 3, borderBottomWidth: 1, borderColor: '#EDF0EA' },
+  autoRelationText: { color: colors.ink, fontSize: 10, lineHeight: 16, textAlign: 'right', writingDirection: 'rtl', fontWeight: '800' },
+  autoRelationSource: { color: colors.teal, fontSize: 7, lineHeight: 12, textAlign: 'right', writingDirection: 'rtl' },
   formField: { gap: 6 },
   formRow: { flexDirection: 'row-reverse', gap: 9 },
   halfField: { flex: 1, gap: 6, minWidth: 0 },
@@ -476,6 +605,12 @@ const styles = StyleSheet.create({
   exampleTop: { flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
   exampleForm: { color: colors.ink, fontSize: 15, fontWeight: '800' },
   exampleLabels: { color: colors.muted, fontSize: 9, textAlign: 'right', writingDirection: 'rtl' },
+  patternValue: { color: colors.ink, fontSize: 13, lineHeight: 21, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
+  exampleImperfectPattern: { color: colors.muted, fontSize: 9, lineHeight: 14, textAlign: 'right', writingDirection: 'rtl' },
+  patternVerified: { color: colors.teal, fontSize: 8, lineHeight: 13, textAlign: 'right', writingDirection: 'rtl' },
+  patternWarning: { color: colors.coral, fontSize: 8, lineHeight: 13, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
+  patternSourceOnly: { color: colors.gold, fontSize: 8, lineHeight: 13, textAlign: 'right', writingDirection: 'rtl' },
+  exampleSourcePattern: { color: colors.muted, fontSize: 9, lineHeight: 14, textAlign: 'right', writingDirection: 'rtl' },
   exampleSource: { color: colors.teal, fontSize: 8, textAlign: 'right', writingDirection: 'rtl' },
   exampleActions: { alignItems: 'center', gap: 5 },
   toggleSplitAction: { minHeight: 28, justifyContent: 'center', borderRadius: 9, backgroundColor: colors.surfaceSoft, paddingHorizontal: 8 },

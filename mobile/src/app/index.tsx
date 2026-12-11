@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Linking,
   Pressable,
   StyleSheet,
   Text,
@@ -20,9 +21,19 @@ import {
 } from '../components/Shared';
 import { useLab } from '../context/LabContext';
 import { FEATURE_LABELS, formatArabicNumber, type WordAnalysis } from '../core/arabicLab';
+import { ARABIC_WORDNET_SOURCE, partOfSpeechArabic } from '../core/arabicWordNet';
 import { colors, radii } from '../theme';
 
 const QUICK_EXAMPLES = ['كَتَبَ', 'كِتَاب', 'مَكْتَبَة', 'مَكْتُوب'];
+
+function semanticMatchLabel(matchType: string): string {
+  switch (matchType) {
+    case 'exact-vocalized': return 'مطابقة مع التشكيل المتاح';
+    case 'diacritics-fallback': return 'تجاهل التشكيل عند المطابقة';
+    case 'unvocalized': return 'رسم غير مشكول؛ قد يلتبس';
+    default: return 'لا تطابق في الفهرس';
+  }
+}
 
 function evidenceLabel(evidence: WordAnalysis['lexiconEvidence']): string {
   switch (evidence) {
@@ -42,7 +53,11 @@ function evidenceTone(evidence: WordAnalysis['lexiconEvidence']): 'green' | 'gol
 }
 
 export default function AnalyzeScreen() {
-  const { text, setText, analysis, runAnalysis } = useLab();
+  const { text, setText, analysis, semanticLookups, semanticStatus, enableSemanticLookup, runAnalysis } = useLab();
+
+  React.useEffect(() => {
+    enableSemanticLookup();
+  }, []);
 
   return (
     <AppShell active="analyze">
@@ -212,6 +227,137 @@ export default function AnalyzeScreen() {
         <Text style={styles.noteText}>الفهرس يضم ٤٨٢ نموذجاً معجمياً و١٧٬٣٤٦ مدخلاً سطحياً (١٥٬٨٠١ رسماً فريداً) من ar-conjugation (CC BY 4.0). القواعد الحتمية تستخرج القوالب الثلاثية لـ١٨ وزناً موثقاً في bina؛ لا تعالج هنا الجذور المعتلة أو المهموزة أو المضعّفة، ولا الرباعي أو اللواصق. نواتج HDC منفصلة في تبويب التدريب.</Text>
       </Card>
 
+      <Card style={styles.semanticCard}>
+        <SectionHeading
+          eyebrow="شاهد مستقل للمعنى · معجم مرخّص"
+          title="الحسّ المعجمي"
+          trailing={<Badge tone="violet">Arabic WordNet 4.1</Badge>}
+        />
+        <Text style={styles.noteText}>
+          نبحث عن لَمّة اللفظ في المعجم ونعرض حسوسه الممكنة وعلاقاتها؛ لا يستنتج هذا الفهرس أيَّ حسّ يناسب الجملة ولا يرتّب المرشّحات.
+        </Text>
+        {semanticStatus === 'idle' ? (
+          <View style={styles.semanticStatusBox}>
+            <Text style={styles.semanticStatusText}>تظهر الشواهد الدلالية عند فتح شاشة التحليل أو تشغيلها؛ ولا يبدأ الفهرس في بقية الشاشات.</Text>
+          </View>
+        ) : null}
+        {semanticStatus === 'loading' ? (
+          <View style={styles.semanticStatusBox}>
+            <Text style={styles.semanticStatusText}>جارٍ تحميل الشواهد المعجمية المضمّنة محلياً… لا يُرسل النص إلى خدمة خارجية.</Text>
+          </View>
+        ) : null}
+        {semanticStatus === 'error' ? (
+          <View style={styles.semanticStatusBox}>
+            <Text style={styles.semanticStatusText}>تعذّر تحميل فهرس المعجم المحلي. بقي تحليل الصرف والقواعد منفصلاً عنه.</Text>
+          </View>
+        ) : null}
+        {semanticStatus === 'ready' ? (
+          <View style={styles.wordList}>
+            {analysis.words.length === 0 ? (
+              <Text style={styles.noteText}>أدخل نصاً عربياً ثم شغّل التحليل لعرض الشواهد الدلالية.</Text>
+            ) : analysis.words.map((word, wordIndex) => {
+              const lookup = semanticLookups[wordIndex];
+              return (
+                <View key={`semantic-${word.raw}-${wordIndex}`} style={[styles.semanticWordRow, wordIndex > 0 && styles.wordRowBorder]}>
+                  <View style={styles.semanticWordHeading}>
+                    <ArabicText style={styles.wordRaw}>{word.raw}</ArabicText>
+                    {lookup ? <Badge tone={lookup.senses.length ? 'green' : 'neutral'}>{semanticMatchLabel(lookup.matchType)}</Badge> : null}
+                  </View>
+                  {!lookup || lookup.senses.length === 0 ? (
+                    <Text style={styles.unmatchedText}>لا عُثر على مدخل مطابق في Arabic WordNet 4.1؛ عدم المطابقة لا ينفي معنى الكلمة.</Text>
+                  ) : (
+                    <>
+                      {lookup.senses.map((sense, senseIndex) => (
+                        <View key={sense.id} style={styles.semanticSense}>
+                          <View style={styles.semanticSenseHeading}>
+                            <Badge tone="neutral">{partOfSpeechArabic(sense.partOfSpeech)}</Badge>
+                            <Text style={styles.semanticSenseNumber}>حسّ {formatArabicNumber(senseIndex + 1)}</Text>
+                            <Text style={styles.semanticSourceId}>{sense.id}</Text>
+                          </View>
+                          {sense.definitions.map((definition, definitionIndex) => (
+                            <ArabicText key={`${sense.id}-definition-${definitionIndex}`} style={styles.semanticDefinition}>
+                              {definition}
+                            </ArabicText>
+                          ))}
+                          {sense.lemmas.length > 0 ? (
+                            <Text style={styles.semanticLemmaText}>ألفاظ تشارك هذا الحسّ: {sense.lemmas.join('، ')}</Text>
+                          ) : null}
+                          {sense.examples.length > 0 ? (
+                            <View style={styles.semanticExamples}>
+                              {sense.examples.slice(0, 2).map((example, exampleIndex) => (
+                                <ArabicText key={`${sense.id}-example-${exampleIndex}`} style={styles.semanticExample}>
+                                  «{example}»
+                                </ArabicText>
+                              ))}
+                            </View>
+                          ) : null}
+                          {sense.relatedSenses.length > 0 ? (
+                            <View style={styles.semanticRelations}>
+                              <Text style={styles.semanticRelationHeading}>روابط في شبكة المعجم ({formatArabicNumber(sense.relationCount)}):</Text>
+                              {sense.relatedSenses.slice(0, 4).map((related) => (
+                                <View key={`${sense.id}-${related.relationType}-${related.synsetId}`} style={styles.semanticRelationRow}>
+                                  <Text style={styles.semanticRelationLabel}>{related.relationLabel}</Text>
+                                  <ArabicText style={styles.semanticRelatedTerm}>
+                                    {related.lemmas.slice(0, 3).join('، ') || related.definition || related.synsetId}
+                                  </ArabicText>
+                                  {related.lemmas.length > 0 && related.definition ? (
+                                    <ArabicText style={styles.semanticRelatedDefinition}>{related.definition}</ArabicText>
+                                  ) : null}
+                                </View>
+                              ))}
+                            </View>
+                          ) : sense.relationCount > 0 ? (
+                            <Text style={styles.semanticRelationHeading}>في هذا الحسّ {formatArabicNumber(sense.relationCount)} علاقة دلالية؛ لم تُعرض أهدافها المختصرة.</Text>
+                          ) : null}
+                        </View>
+                      ))}
+                      {lookup.totalSenses > lookup.senses.length ? (
+                        <Text style={styles.candidateMeta}>عُرضت {formatArabicNumber(lookup.senses.length)} من {formatArabicNumber(lookup.totalSenses)} حسّاً مرشحاً؛ القائمة غير مرتّبة بحسب الاحتمال.</Text>
+                      ) : null}
+                      {lookup.matchType === 'exact-vocalized' && lookup.bareSpellingSenses > lookup.totalSenses ? (
+                        <Text style={styles.candidateMeta}>طابق التشكيل المعروض {formatArabicNumber(lookup.totalSenses)} من {formatArabicNumber(lookup.bareSpellingSenses)} حسّاً للّفظ غير المشكول.</Text>
+                      ) : null}
+                    </>
+                  )}
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
+        <View style={styles.semanticAttribution}>
+          <Text style={styles.semanticDisclaimer}>
+            تنبيه جودة: يذكر المصدر أن التعريفات العربية مولّدة بمساعدة Gemini وClaude، ولا يوثّق مراجعة عربية مستقلة لكل مدخل؛ لذا فهذا شاهد آلي مساعد لا تأكيد نهائي لتفسير سياقي أو تراثي.
+          </Text>
+          <Text style={styles.semanticCredit}>
+            النسبة: Salah Abdo · Open English WordNet · Princeton WordNet 3.0 · CC BY 4.0 · الإصدار {ARABIC_WORDNET_SOURCE.release}
+          </Text>
+          <View style={styles.semanticLinks}>
+            <Pressable
+              accessibilityRole="link"
+              onPress={() => { void Linking.openURL(ARABIC_WORDNET_SOURCE.releaseUrl).catch(() => undefined); }}
+              style={styles.semanticLinkButton}
+            >
+              <Text style={styles.semanticLinkText}>الإصدار والترخيص والنسبة</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="link"
+              onPress={() => { void Linking.openURL(ARABIC_WORDNET_SOURCE.doi).catch(() => undefined); }}
+              style={styles.semanticLinkButton}
+            >
+              <Text style={styles.semanticLinkText}>DOI · Zenodo</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="link"
+              onPress={() => { void Linking.openURL(ARABIC_WORDNET_SOURCE.licenseUrl).catch(() => undefined); }}
+              style={styles.semanticLinkButton}
+            >
+              <Text style={styles.semanticLinkText}>نص CC BY 4.0</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.semanticCredit}>هذه نسخة مفهرسة للمطابقة؛ لا نحرر التعريفات، ونحفظ حتى ٣ أمثلة لكل حسّ. تفاصيل التغييرات والبصمات في ATTRIBUTION.md وmanifest.json.</Text>
+        </View>
+      </Card>
+
       <Card>
         <SectionHeading eyebrow="الركيزة ٠١ · جدول يدوي" title="المصفوفة الصواتية المصغّرة" trailing={<Badge tone="dark">٨ بت</Badge>} />
         <Text style={styles.noteText}>ترميز تقريبي لسمات نطقية واسعة، لا لسمات معنوية. قد يعتمد وصف بعض الحروف على السياق واللهجة.</Text>
@@ -327,6 +473,31 @@ const styles = StyleSheet.create({
   activeFeatures: { flex: 1, flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 4 },
   bitString: { width: 66, color: colors.teal, fontSize: 10, fontFamily: 'monospace', textAlign: 'left', letterSpacing: 0.3 },
   unclassified: { color: colors.muted, fontSize: 9, textAlign: 'right' },
+  semanticCard: { gap: 12 },
+  semanticStatusBox: { borderRadius: 13, backgroundColor: colors.surfaceSoft, padding: 12 },
+  semanticStatusText: { color: colors.muted, fontSize: 10, lineHeight: 17, textAlign: 'right', writingDirection: 'rtl' },
+  semanticWordRow: { paddingVertical: 13, gap: 9 },
+  semanticWordHeading: { flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 7 },
+  semanticSense: { gap: 7, borderRightWidth: 2, borderRightColor: '#D8E3D8', paddingRight: 10, paddingVertical: 4 },
+  semanticSenseHeading: { flexDirection: 'row-reverse', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
+  semanticSenseNumber: { color: colors.forest, fontSize: 10, fontWeight: '800' },
+  semanticSourceId: { color: colors.muted, fontSize: 8, fontFamily: 'monospace' },
+  semanticDefinition: { color: colors.ink, fontSize: 13, lineHeight: 23, textAlign: 'right', writingDirection: 'rtl' },
+  semanticLemmaText: { color: colors.teal, fontSize: 9, lineHeight: 16, textAlign: 'right', writingDirection: 'rtl' },
+  semanticExamples: { gap: 4, paddingRight: 8, borderRightWidth: 1, borderRightColor: colors.line },
+  semanticExample: { color: colors.muted, fontSize: 10, lineHeight: 17, textAlign: 'right', writingDirection: 'rtl' },
+  semanticRelations: { gap: 5, paddingTop: 2 },
+  semanticRelationHeading: { color: colors.muted, fontSize: 9, lineHeight: 15, textAlign: 'right', writingDirection: 'rtl' },
+  semanticRelationRow: { flexDirection: 'row-reverse', flexWrap: 'wrap', alignItems: 'baseline', gap: 5, borderRadius: 9, backgroundColor: '#F5F7F2', paddingHorizontal: 8, paddingVertical: 5 },
+  semanticRelationLabel: { color: colors.teal, fontSize: 9, fontWeight: '800' },
+  semanticRelatedTerm: { color: colors.forest, fontSize: 10, fontWeight: '700', textAlign: 'right', writingDirection: 'rtl' },
+  semanticRelatedDefinition: { width: '100%', color: colors.muted, fontSize: 9, lineHeight: 15, textAlign: 'right', writingDirection: 'rtl' },
+  semanticAttribution: { gap: 6, borderTopWidth: 1, borderColor: colors.line, paddingTop: 10 },
+  semanticDisclaimer: { color: '#765E20', fontSize: 10, lineHeight: 17, textAlign: 'right', writingDirection: 'rtl' },
+  semanticCredit: { color: colors.muted, fontSize: 9, lineHeight: 15, textAlign: 'right', writingDirection: 'rtl' },
+  semanticLinks: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 7 },
+  semanticLinkButton: { borderRadius: radii.pill, borderWidth: 1, borderColor: colors.line, paddingHorizontal: 10, paddingVertical: 6 },
+  semanticLinkText: { color: colors.teal, fontSize: 9, fontWeight: '800' },
   tableRemainder: { color: colors.muted, paddingTop: 8, fontSize: 9, textAlign: 'right' },
   bottomCallout: { backgroundColor: colors.mintSoft, borderRadius: 19, padding: 16, flexDirection: 'row-reverse', alignItems: 'center', gap: 12, borderWidth: 1, borderColor: '#D7E7B8' },
   calloutMark: { color: colors.forest, fontSize: 22, fontWeight: '800' },

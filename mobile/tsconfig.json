@@ -4,5 +4,6 @@
     "strict": true,
     "allowImportingTsExtensions": true,
     "types": ["node", "react", "react-native", "expo-router"]
-  }
+  },
+  "exclude": ["node_modules", "dist", "src/core/data/awn4/**/*.json"]
 }
