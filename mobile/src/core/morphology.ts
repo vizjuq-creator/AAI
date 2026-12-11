@@ -57,10 +57,23 @@ export type DerivationPattern = {
 };
 
 export type RootSplitExample<T> = T & { split: 'train' | 'test' };
+export type PatternNormalizationEvidence = 'source-form-verified' | 'source-label-only' | 'source-form-mismatch';
+
+export type NormalizedPatternLabel = {
+  label: string;
+  sourceLabel: string;
+  imperfectPattern?: string;
+  evidence: PatternNormalizationEvidence;
+};
+
 export type MorphologyTrainingExample = {
   form: string;
   root: string;
   pattern: string;
+  sourcePattern?: string;
+  imperfectPattern?: string;
+  patternEvidence?: PatternNormalizationEvidence;
+  datasetVariant?: 'lemma' | 'selected-conjugations';
   split: 'train' | 'test';
   datasetId: string;
   datasetLabel: string;
@@ -428,17 +441,169 @@ export function deriveWithPattern(
   return instantiateTemplate(rule[tense], root);
 }
 
+/** Standard vocalized triliteral templates for common derived forms. */
+const TRILITERAL_FORM_TEMPLATES: Record<string, { past: string; imperfect: string }> = {
+  II: { past: 'فَعَّلَ', imperfect: 'يُفَعِّلُ' },
+  III: { past: 'فَاعَلَ', imperfect: 'يُفَاعِلُ' },
+  IV: { past: 'أَفْعَلَ', imperfect: 'يُفْعِلُ' },
+  V: { past: 'تَفَعَّلَ', imperfect: 'يَتَفَعَّلُ' },
+  VI: { past: 'تَفَاعَلَ', imperfect: 'يَتَفَاعَلُ' },
+  VII: { past: 'اِنْفَعَلَ', imperfect: 'يَنْفَعِلُ' },
+  VIII: { past: 'اِفْتَعَلَ', imperfect: 'يَفْتَعِلُ' },
+  IX: { past: 'اِفْعَلَّ', imperfect: 'يَفْعَلُّ' },
+  X: { past: 'اِسْتَفْعَلَ', imperfect: 'يَسْتَفْعِلُ' },
+};
+
+const FORM_I_PAST_VOWELS: Record<string, string> = { a: 'فَعَلَ', i: 'فَعِلَ', u: 'فَعُلَ' };
+const FORM_I_IMPERFECT_VOWELS: Record<string, string> = { a: 'يَفْعَلُ', i: 'يَفْعِلُ', u: 'يَفْعُلُ' };
+
+function patternSkeleton(value: string): string {
+  return stripArabicDiacritics(value).replace(/[\s/·]/gu, '');
+}
+
+/**
+ * Build a readable, fully vocalized past template only when the source's own
+ * form metadata agrees. Keep a Form I imperfect template separate from the
+ * weight label, preserve the raw source label, and abstain on mismatches.
+ */
+export function getNormalizedPatternLabel(paradigm: Pick<ArabicParadigm, 'form' | 'vowels' | 'wazn'>): NormalizedPatternLabel {
+  let past: string | undefined;
+  let imperfect: string | undefined;
+
+  if (paradigm.form === 'I') {
+    const vowels = paradigm.vowels;
+    if (vowels?.past && vowels.nonpast) {
+      past = FORM_I_PAST_VOWELS[vowels.past];
+      imperfect = FORM_I_IMPERFECT_VOWELS[vowels.nonpast];
+    }
+  } else {
+    const templates = TRILITERAL_FORM_TEMPLATES[paradigm.form];
+    past = templates?.past;
+    imperfect = templates?.imperfect;
+  }
+
+  if (!past || !imperfect) {
+    return { label: paradigm.wazn, sourceLabel: paradigm.wazn, evidence: 'source-label-only' };
+  }
+
+  const expectedSource = paradigm.form === 'I' ? `${past}${imperfect}` : past;
+  if (patternSkeleton(paradigm.wazn) !== patternSkeleton(expectedSource)) {
+    return { label: paradigm.wazn, sourceLabel: paradigm.wazn, evidence: 'source-form-mismatch' };
+  }
+
+  return {
+    label: past,
+    sourceLabel: paradigm.wazn,
+    imperfectPattern: paradigm.form === 'I' ? imperfect : undefined,
+    evidence: 'source-form-verified',
+  };
+}
+
+/** Normalize old locally stored dataset examples, while leaving user labels alone. */
+export function normalizeLicensedTrainingExample<T extends {
+  form: string;
+  root: string;
+  pattern: string;
+  datasetId?: string;
+  datasetLabel?: string;
+  sourcePattern?: string;
+  imperfectPattern?: string;
+  patternEvidence?: PatternNormalizationEvidence;
+  datasetVariant?: 'lemma' | 'selected-conjugations';
+}>(example: T): T & {
+  sourcePattern?: string;
+  imperfectPattern?: string;
+  patternEvidence?: PatternNormalizationEvidence;
+  datasetVariant?: 'lemma' | 'selected-conjugations';
+} {
+  if (example.datasetId !== AR_CONJUGATION_DATASET_ID) return example;
+
+  const matchingParadigm = AR_CONJUGATION_PARADIGMS.find((paradigm) => {
+    if (paradigm.recordType !== 'lexical-paradigm'
+      || canonicalRootKey(paradigm.root) !== canonicalRootKey(example.root)) return false;
+    if (example.datasetLabel?.includes(` · ${paradigm.id} ·`)) return true;
+    const isLemma = paradigm.lemma === example.form;
+    const labelMatches = paradigm.wazn === example.sourcePattern || paradigm.wazn === example.pattern;
+    return isLemma && labelMatches;
+  });
+  if (!matchingParadigm) return example;
+
+  const normalized = getNormalizedPatternLabel(matchingParadigm);
+  return {
+    ...example,
+    pattern: normalized.label,
+    sourcePattern: normalized.sourceLabel,
+    imperfectPattern: normalized.imperfectPattern,
+    patternEvidence: normalized.evidence,
+    datasetVariant: example.datasetVariant ?? (matchingParadigm.lemma === example.form ? 'lemma' : 'selected-conjugations'),
+  };
+}
+
 export function buildLicensedMorphologyTrainingSet(): MorphologyTrainingExample[] {
   const examples = AR_CONJUGATION_PARADIGMS
     .filter((paradigm) => paradigm.recordType === 'lexical-paradigm' && paradigm.root !== 'فعل')
-    .map((paradigm) => ({
-      form: paradigm.lemma,
-      root: paradigm.root,
-      pattern: paradigm.wazn,
-      datasetId: AR_CONJUGATION_DATASET_ID,
-      datasetLabel: `${AR_CONJUGATION_DATASET_LABEL} · ${paradigm.id} · ${sourcePage(paradigm)}`,
-    }));
+    .map((paradigm) => {
+      const normalized = getNormalizedPatternLabel(paradigm);
+      return {
+        form: paradigm.lemma,
+        root: paradigm.root,
+        pattern: normalized.label,
+        sourcePattern: normalized.sourceLabel,
+        imperfectPattern: normalized.imperfectPattern,
+        patternEvidence: normalized.evidence,
+        datasetVariant: 'lemma' as const,
+        datasetId: AR_CONJUGATION_DATASET_ID,
+        datasetLabel: `${AR_CONJUGATION_DATASET_LABEL} · ${paradigm.id} · ${sourcePage(paradigm)}`,
+      };
+    });
   return splitExamplesByRoot(examples).map((example) => ({ ...example }));
+}
+
+const SELECTED_CONJUGATION_CELLS = [
+  { field: 'ind', person: '3ms' },
+  { field: 'imp', person: '2ms' },
+] as const;
+
+/** A compact, sourced augmentation: active 3ms imperfect and 2ms imperative forms. */
+export function buildLicensedConjugationTrainingSet(): MorphologyTrainingExample[] {
+  const additions: Array<Omit<MorphologyTrainingExample, 'split'>> = [];
+  const byExampleKey = new Map<string, Omit<MorphologyTrainingExample, 'split'>>();
+
+  for (const paradigm of AR_CONJUGATION_PARADIGMS) {
+    if (paradigm.recordType !== 'lexical-paradigm' || paradigm.root === 'فعل') continue;
+    const normalized = getNormalizedPatternLabel(paradigm);
+    for (const cell of SELECTED_CONJUGATION_CELLS) {
+      const forms = expandCell(paradigm.conjugation[cell.field]?.[cell.person]);
+      for (const form of forms) {
+        const key = `${form}|${canonicalRootKey(paradigm.root)}|${normalized.label}`;
+        const cellLabel = `${cell.field}.${cell.person}`;
+        const sourceLabel = `${AR_CONJUGATION_DATASET_LABEL} · ${paradigm.id} · ${sourcePage(paradigm)} · ${cellLabel}`;
+        const existing = byExampleKey.get(key);
+        if (existing) {
+          if (!existing.datasetLabel.includes(cellLabel)) existing.datasetLabel += ` · ${cellLabel}`;
+          continue;
+        }
+        const example: Omit<MorphologyTrainingExample, 'split'> = {
+          form,
+          root: paradigm.root,
+          pattern: normalized.label,
+          sourcePattern: normalized.sourceLabel,
+          imperfectPattern: normalized.imperfectPattern,
+          patternEvidence: normalized.evidence,
+          datasetVariant: 'selected-conjugations',
+          datasetId: AR_CONJUGATION_DATASET_ID,
+          datasetLabel: sourceLabel,
+        };
+        byExampleKey.set(key, example);
+        additions.push(example);
+      }
+    }
+  }
+
+  const baseExamples = buildLicensedMorphologyTrainingSet().map(({ split: _split, ...example }) => example);
+  return splitExamplesByRoot([...baseExamples, ...additions])
+    .filter((example) => example.datasetVariant === 'selected-conjugations')
+    .map((example) => ({ ...example }));
 }
 
 const FORM_TO_PATTERN_NUMBER: Record<string, number> = {

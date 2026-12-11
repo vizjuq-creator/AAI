@@ -7,7 +7,7 @@ import type {
   LetterMeaningScope,
 } from '../core/heritageGenerator';
 import type { RelationalEvidenceKind, RelationalEvidenceStatus } from '../core/relationalEvidence';
-import { canonicalRootKey } from '../core/morphology';
+import { canonicalRootKey, normalizeLicensedTrainingExample, type PatternNormalizationEvidence } from '../core/morphology';
 
 export type SourceCategory = 'phonetics' | 'letter-semantics' | 'morphology' | 'other';
 export type TrainingSplit = 'train' | 'test';
@@ -54,6 +54,10 @@ export type MorphologyTrainingExample = {
   heritageSourceLabel?: string;
   datasetId?: string;
   datasetLabel?: string;
+  sourcePattern?: string;
+  imperfectPattern?: string;
+  patternEvidence?: PatternNormalizationEvidence;
+  datasetVariant?: 'lemma' | 'selected-conjugations';
   createdAt: string;
 };
 
@@ -148,11 +152,21 @@ function normalizeStoredNotebook(value: unknown): StoredNotebook | null {
   if (!value || typeof value !== 'object') return null;
   const candidate = value as Partial<StoredNotebook>;
   if (!Array.isArray(candidate.sources) || !Array.isArray(candidate.experiments)) return null;
+  const storedTrainingExamples = Array.isArray(candidate.trainingExamples) ? candidate.trainingExamples : [];
+  const trainingExamples = storedTrainingExamples.map(normalizeLicensedTrainingExample);
+  const trainingLabelsChanged = storedTrainingExamples.some((example, index) => {
+    const normalized = trainingExamples[index];
+    return normalized && (example.pattern !== normalized.pattern
+      || example.sourcePattern !== normalized.sourcePattern
+      || example.imperfectPattern !== normalized.imperfectPattern
+      || example.patternEvidence !== normalized.patternEvidence
+      || example.datasetVariant !== normalized.datasetVariant);
+  });
   return {
     sources: candidate.sources,
     experiments: candidate.experiments,
-    trainingExamples: Array.isArray(candidate.trainingExamples) ? candidate.trainingExamples : [],
-    modelTrainedAt: typeof candidate.modelTrainedAt === 'string' ? candidate.modelTrainedAt : null,
+    trainingExamples,
+    modelTrainedAt: !trainingLabelsChanged && typeof candidate.modelTrainedAt === 'string' ? candidate.modelTrainedAt : null,
     letterHypotheses: Array.isArray(candidate.letterHypotheses) ? candidate.letterHypotheses : [],
     relationalEvidence: Array.isArray(candidate.relationalEvidence) ? candidate.relationalEvidence : [],
     heritageGenerations: Array.isArray(candidate.heritageGenerations) ? candidate.heritageGenerations : [],
